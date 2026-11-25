@@ -17,6 +17,7 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["AADHAAR_ENC_KEY"] = Fernet.generate_key().decode()
 os.environ["AADHAAR_HASH_KEY"] = "test-hash-key"
 os.environ["FILE_STORAGE_ROOT"] = tempfile.mkdtemp(prefix="ims-files-")
+os.environ["FRONTEND_ORIGIN"] = "http://127.0.0.1:5173"
 
 import itertools  # noqa: E402
 from datetime import date, timedelta  # noqa: E402

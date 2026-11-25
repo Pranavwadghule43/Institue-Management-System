@@ -8,13 +8,24 @@ from conftest import YEAR, admission_body, ok
 
 
 def test_schedule_mirrors_frontend_rule():
-    # store.ts: per = floor(rest / n / 50) * 50, last row takes the remainder; dates clamp to month end.
+    # Round the regular payments down to ₹50 and carry the remainder into the last payment.
     rows = build_schedule(Decimal("7500"), Decimal("500"), 8, date(2026, 1, 31), date(2026, 1, 15))
     assert rows[0] == (0, date(2026, 1, 15), Decimal("500"))
     assert [r[2] for r in rows[1:]] == [Decimal("850")] * 7 + [Decimal("1050")]
     assert sum(r[2] for r in rows) == Decimal("7500")
     assert [r[1] for r in rows[1:4]] == [date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31)]
     assert add_months_clamped(date(2024, 1, 31), 1) == date(2024, 2, 29)
+
+
+def test_calculated_schedule_splits_small_balances_in_paise(admin, course, enquiry):
+    path = f"/enquiries/{enquiry['code']}/convert"
+    body = admission_body(course, paid_now="7499.97", installment_count=4)
+    response = admin.post(path, json=body)
+    assert response.status_code == 400
+    assert "installment_count" in response.json()["error"]["field_errors"]
+
+    result = ok(admin.post(path, json=body | {"installment_count": 2}), 201)
+    assert [row["amount"] for row in result["fees"]["schedule"]] == ["7499.97", "0.01", "0.02"]
 
 
 def test_enquiry_validation_and_ids(admin, course):

@@ -29,17 +29,20 @@ from .fees import payment_out, receipt_out, record_payment
 router = APIRouter(tags=["students"])
 
 
-# ----------------------------------------------------------------- schedule (mirror of admitStudent in src/data/store.ts)
+# ----------------------------------------------------------------- installment schedules
 
 
 def build_schedule(net: Decimal, paid_now: Decimal, count: int, first_due: date | None, admission: date) -> list[tuple[int, date, Decimal]]:
-    """Row 0 = admission payment; rows 1..n split the rest in multiples of 50, last row takes the remainder.
-
-    ponytail: mirrors the demo exactly, including its edge case: when rest < 50*n every row but the last is 0.
-    """
+    """Row 0 is the admission payment. The other rows follow the frontend split in rupees and paise."""
     rest = net - paid_now
     rows = [(0, admission, paid_now)]
-    per = (rest / count / 50).to_integral_value(ROUND_FLOOR) * 50 if count else ZERO
+    if not count:
+        return rows
+    share = rest / count
+    for unit in (Decimal(50), Decimal(1), Decimal("0.01")):
+        per = (share / unit).to_integral_value(ROUND_FLOOR) * unit
+        if per > 0:
+            break
     for k in range(1, count + 1):
         rows.append((k, add_months_clamped(first_due, k - 1), rest - per * (count - 1) if k == count else per))
     return rows
@@ -181,23 +184,37 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     if body.paid_now > net:
         raise bad("PAID_EXCEEDS_NET_FEE", f"Can't exceed net fee of {money(net)}.", "paid_now")
     rest = net - body.paid_now
+    t = today()
     if body.installments is not None:  # hand-set dates and amounts
         if rest == 0 and body.installments:
             raise bad("INSTALLMENTS_NOT_NEEDED", "No installments are needed when the full fee is paid now.", "installments")
         if rest > 0:
-            check_plan(body.installments, rest, today())
+            check_plan(body.installments, rest, t)
     elif rest > 0 and not 1 <= body.installment_count <= 8:
         raise bad("INSTALLMENTS_REQUIRED", "Choose 1 to 8 installments for the outstanding balance.", "installment_count")
     if rest == 0 and body.installment_count:
         raise bad("INSTALLMENTS_NOT_NEEDED", "No installments are needed when the full fee is paid now.", "installment_count")
-    if rest > 0 and body.installments is None and body.first_due_date is None:
-        raise bad("FIRST_DUE_DATE_REQUIRED", "Choose a valid first due date.", "first_due_date")
+    if body.installments is not None:
+        plan = [(0, t, body.paid_now)] + [(k, r.due_date, r.amount) for k, r in enumerate(body.installments, 1)]
+    else:
+        count = body.installment_count
+        first_due = body.first_due_date
+        if rest > 0:
+            if first_due is None:
+                raise bad("FIRST_DUE_DATE_REQUIRED", "Choose a valid first due date.", "first_due_date")
+            if first_due < t:
+                raise bad("INSTALLMENT_DATE_INVALID", f"Installment dates can't be before {t.strftime('%d %b %Y')}.", "first_due_date")
+            if rest < count * Decimal("0.01"):
+                raise bad("INSTALLMENT_AMOUNT_INVALID", "Choose fewer installments so each can have at least ₹0.01.", "installment_count")
+        try:
+            plan = build_schedule(net, body.paid_now, count, first_due, t)
+        except ValueError as exc:
+            raise bad("INSTALLMENT_DATE_INVALID", "Choose a first due date that fits the entire plan.", "first_due_date") from exc
     if body.paid_now > 0 and body.payment_mode == "Bank" and not body.payment_reference:
         raise bad("REFERENCE_REQUIRED", "Transaction / UTR reference is required for bank transfers.", "payment_reference")
 
     aadhaar = aadhaar_columns(body.aadhaar) if body.aadhaar else {
         "aadhaar_ciphertext": e.aadhaar_ciphertext, "aadhaar_lookup_hash": e.aadhaar_lookup_hash, "aadhaar_last4": e.aadhaar_last4}
-    t = today()
     s = Student(
         student_code=next_code(db, "STUDENT"), enquiry_id=e.id, full_name=body.full_name, guardian_name=body.guardian_name, dob=body.dob,
         gender=body.gender, mobile=body.mobile, whatsapp_number=body.whatsapp_number or body.mobile, email=body.email, address=body.address,
@@ -207,10 +224,6 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     s.subtypes = chosen
     db.add(s)
     db.flush()
-    if body.installments is not None:
-        plan = [(0, t, body.paid_now)] + [(k, r.due_date, r.amount) for k, r in enumerate(body.installments if rest > 0 else [], 1)]
-    else:
-        plan = build_schedule(net, body.paid_now, body.installment_count if rest > 0 else 0, body.first_due_date, t)
     installments = [StudentInstallment(student_id=s.id, installment_no=no + INSTALLMENT_NO_OFFSET,
                                        due_date=due, amount=amount, paid_amount=ZERO) for no, due, amount in plan]
     db.add_all(installments)

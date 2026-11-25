@@ -9,18 +9,22 @@ from sqlalchemy import text
 
 from app.common import today
 from app.db import engine
+from app.routers import students
 from conftest import admission_body, ok
 
 AADHAAR = "234567890123"
 
 
 @pytest.fixture
-def world(admin, course, catalog, job):
+def world(admin, course, catalog, job, monkeypatch):
     """One student with Aadhaar and an overdue installment, one unpaid bill, one receipt."""
     e = ok(admin.post("/enquiries", json={"student_name": "Meera Joshi", "mobile": "9876500011", "course_id": course["id"], "aadhaar": AADHAAR}), 201)
-    s = ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(
-        course, full_name="Meera Joshi", mobile="9876500011", whatsapp_number="9123400011", paid_now="500", installment_count=2,
-        first_due_date=(today() - timedelta(days=5)).isoformat())), 201)
+    due = today() - timedelta(days=5)
+    with monkeypatch.context() as historical_admission:
+        historical_admission.setattr(students, "today", lambda: due)
+        s = ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(
+            course, full_name="Meera Joshi", mobile="9876500011", whatsapp_number="9123400011", paid_now="500", installment_count=2,
+            first_due_date=due.isoformat())), 201)
     ok(admin.post("/service-bills", json={"job_code": job["code"], "items": [{"service_id": catalog["pan"]["id"], "quantity": 1}]}), 201)
     return {"enquiry": e["code"], "student": s["student"]["code"], "receipt": s["receipt"]["receipt_no"], "customer": catalog["customer"]}
 

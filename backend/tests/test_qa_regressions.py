@@ -223,7 +223,6 @@ def test_collect_permission_can_load_fee_summary(student, make_staff):
 # ----------------------------------------------------------------- QA-18 (Low) input validation gaps
 
 
-@bug("QA-18", "add_months_clamped overflows past year 9999 -> 500")
 def test_absurd_first_due_date_is_a_validation_error(raw, admin, course, enquiry):
     from conftest import admission_body
     r = raw.post(f"/api/v1/enquiries/{enquiry['code']}/convert", json=admission_body(course, first_due_date="9999-06-01"),
@@ -237,7 +236,6 @@ def test_clearing_required_customer_field_is_a_field_error(admin, catalog):
     assert r.status_code in (400, 422) and r.json()["error"]["field_errors"]
 
 
-@bug("QA-18", "first_due_date may be in the past, creating instantly overdue installments")
 def test_first_due_date_in_the_past_is_rejected(admin, course, enquiry):
     from conftest import admission_body
     r = admin.post(f"/enquiries/{enquiry['code']}/convert", json=admission_body(course, first_due_date=(today() - timedelta(days=400)).isoformat()))
