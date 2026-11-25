@@ -2,6 +2,7 @@
 
 Counts are kept in this process's memory (a sliding one-minute window). With several uvicorn workers each worker counts
 separately, so the effective limit is the number below times the worker count: still a firm cap on scraping.
+The public sign-in endpoints are limited in app/throttle.py instead (in the database, shared by all workers).
 """
 import threading
 import time

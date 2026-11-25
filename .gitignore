@@ -9,4 +9,9 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 backend/storage/
+
+# local-only: worktrees, backups, test databases, logs (never in Git)
+/_local/
+*.imsbak
+*.imsbak.part
 *.tsbuildinfo

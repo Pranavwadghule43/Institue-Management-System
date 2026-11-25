@@ -43,11 +43,11 @@ def test_successful_login_timings_omit_credentials(client, caplog):
         response = client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD},
                                headers={"X-Request-ID": "private-client-input"})
     assert response.status_code == 200
-    assert len(queries) == 3
+    assert len(queries) == 4  # Gate 2: the shared per-address limit is one more, before the password hash
     [record] = [item.message for item in caplog.records if item.name == "ims.request"]
     assert response.headers["X-Request-ID"] in record
     assert "endpoint=/auth/login" in record or "endpoint=/api/v1/auth/login" in record
-    assert "db_queries=3" in record and "db_ms=" in record and "password_verify" in record
+    assert "db_queries=4" in record and "db_ms=" in record and "password_verify" in record
     assert PASSWORD not in record and "private-client-input" not in record
 
 

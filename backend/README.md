@@ -38,9 +38,10 @@ a fifth staff account returns `409 STAFF_ACCOUNT_LIMIT_REACHED`, and disabled st
 - `FRONTEND_ORIGIN` = the real web origin(s), comma-separated. Bearer tokens only, no cookies.
 - Use a dedicated application database role for the hosted client-facing environment. Grant the DML, sequence and
   function privileges the API needs and matching RLS policies. Reserve schema changes for a separate migration role.
-- Run behind HTTPS: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4 --proxy-headers --forwarded-allow-ips <proxy ip>`.
-- Sessions: 12 h absolute, 30 min idle (`SESSION_HOURS`, `SESSION_IDLE_MINUTES`); 5 wrong passwords lock an account for 15 min;
-  20 failures from one IP in 15 min block that IP. Users change their own password from the account menu.
+- Run behind HTTPS: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips <proxy ip>`.
+- Sessions: 12 h absolute, 30 min idle (`SESSION_HOURS`, `SESSION_IDLE_MINUTES`). From the 5th wrong password each try waits longer (30 s to
+  15 min). Recovery, sign-in and password-confirmation limits are shared by all workers through the database; the per-user search / export /
+  document limits are per process: see `docs/SECURITY_DEPLOYMENT.md` section 8 before using more than one worker.
 - Every response carries security headers and `Cache-Control: no-store` on the API; logs never contain bodies or tokens. IMS does not collect Aadhaar (25 Nov 2026).
 - `FILE_STORAGE_ROOT` must be a private, backed-up folder (service job documents).
 
@@ -158,7 +159,7 @@ Routers hold both the route and its business rules; there is no separate reposit
 Password sign-in with a forgotten-password path (every account gets a one-time recovery key at sign-in; without it the
 Admin resets staff, and `python -m app.cli reset-password <user>` works on the server), forced change of temporary passwords, a growing wait instead of a hard lock, encrypted
 documents, per-user request limits, stronger password hashing, production start checks, an append-only audit log, a
-hash-pinned package lock and an encrypted backup script. Run `sql/2026-11-23_security_patches.sql` before starting this
+hash-pinned package lock and an encrypted backup script. Run `sql/2026-11-23_security_patches.sql` and `sql/2026-11-25_security_rate_limits.sql` before starting this
 backend. Go-live steps (Supabase lock-down, headers, backups): `../docs/SECURITY_DEPLOYMENT.md`.
 
 ## Requests for Dhruvank (security)

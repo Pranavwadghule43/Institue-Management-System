@@ -19,6 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.orm import Session
 
+from . import throttle
 from .common import In, Str, audit, audit_values, now
 from .config import settings
 from .db import get_db
@@ -268,10 +269,12 @@ def _address_blocked(db: Session, ip: str | None, username: str, since) -> bool:
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     username = body.username.lower()
+    ip = request.client.host if request.client else None
+    # Counted before the row lock and the password hash, whatever the name: unknown names cost a hash too.
+    throttle.enforce(db, "login_ip", throttle.client_network(ip))
     # Row lock (QA-04): parallel sign-ins for one account run one at a time, so every wrong password is counted
     # and the wait can't be bypassed by sending guesses simultaneously. Released at commit/rollback.
     u = db.scalars(select(User).where(User.username == username, User.deleted_at.is_(None)).with_for_update()).first()
-    ip = request.client.host if request.client else None
     t = now()
 
     def fail(status=401, code="INVALID_CREDENTIALS", msg="Incorrect username or password.", headers=None):
@@ -324,6 +327,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 # only as a hash. With it, a forgotten password is reset from the sign-in page; the reset hands out a new key at once.
 # No key either? The Admin resets a staff password (Staff page); the server console resets any account.
 RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
+RECOVERY_KEY_LENGTH = 25
 
 
 def recovery_key_state(u: User) -> str:
@@ -334,8 +338,8 @@ def recovery_key_state(u: User) -> str:
 
 
 def new_recovery_key() -> str:
-    raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(25))  # 25 x log2(31) = 124 bits
-    return "-".join(raw[i:i + 5] for i in range(0, 25, 5))
+    raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(RECOVERY_KEY_LENGTH))  # 25 x log2(31) = 124 bits
+    return "-".join(raw[i:i + 5] for i in range(0, RECOVERY_KEY_LENGTH, 5))
 
 
 def _clean_key(key: str) -> str:
@@ -349,11 +353,13 @@ class RecoveryKeyIn(In):
 @router.post("/recovery-key")
 def create_recovery_key(body: RecoveryKeyIn, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     """Shown once. A new key replaces the old one. Any account, after confirming its password."""
+    throttle.enforce(db, "confirm_password_user", user.id)
     u = db.scalars(select(User).where(User.id == user.id).with_for_update()).one()
     if not verify_password(body.current_password, u.password_hash):
         raise AppError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.", {"current_password": "Current password is incorrect."})
     key = new_recovery_key()
     u.recovery_key_hash = hash_password(_clean_key(key))
+    throttle.clear(db, "confirm_password_user", user.id)
     audit(db, u.id, "RECOVERY_KEY_CREATED", "Auth", u.username, "Recovery key created (any earlier key no longer works)")
     db.commit()
     return {"recovery_key": key}
@@ -369,30 +375,50 @@ class RecoverIn(In):
 def recover(body: RecoverIn, request: Request, db: Session = Depends(get_db)):
     """Forgotten password: username + recovery key + new password. The key works once, so the answer carries the
     account's next key (shown once on the sign-in page); all sessions end.
-    Wrong keys count like wrong passwords (same wait and per-address limit). The key is long enough (124 bits) that
-    it also works during a wait, so someone guessing the password can't keep the Admin out."""
+
+    Every try is counted first, in the shared limits of app/throttle.py: once a limit is reached no hash is computed and
+    no account row is read or locked. Wrong keys never touch users.failed_attempts / locked_until / login_attempts, so
+    they can't keep the owner out of the normal sign-in; nor does a wait at the sign-in stop a right key (124 bits)."""
     username = body.username.lower()
-    u = db.scalars(select(User).where(User.username == username, User.deleted_at.is_(None)).with_for_update()).first()
-    ip = request.client.host if request.client else None
-    t = now()
-    usable = u is not None and u.is_active and recovery_key_state(u) == "set"
-    valid = verify_password(_clean_key(body.recovery_key), u.recovery_key_hash if usable else DUMMY_HASH)
-    if not (usable and valid):
-        db.add(LoginAttempt(username=username[:100], succeeded=False, ip_address=ip))
-        if u is not None and u.is_active:
-            u.failed_attempts += 1
-            if u.failed_attempts >= settings.login_max_attempts:
-                u.locked_until = t + timedelta(seconds=wait_seconds(u.failed_attempts))
-        db.commit()
-        raise AppError(400, "RECOVERY_FAILED", "Username or recovery key is incorrect.")
-    if problem := password_problem(body.new_password, u.username):
-        db.rollback()
+    # Checks that don't depend on the account, before anything is counted or hashed.
+    if problem := password_problem(body.new_password, username):
         raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"new_password": problem})
+    ip = request.client.host if request.client else None
+    net = throttle.client_network(ip)
+    throttle.enforce(db, "recover_ip", net)
+    throttle.enforce(db, "recover_ip_user", net, username)
+
+    def failed():
+        return AppError(400, "RECOVERY_FAILED", "Username or recovery key is incorrect.")
+
+    key = _clean_key(body.recovery_key)
+    if len(key) != RECOVERY_KEY_LENGTH:
+        raise failed()  # can't be a key: same answer for every name, no hash needed
+    u = db.scalars(select(User).where(User.username == username, User.deleted_at.is_(None))).first()
+    usable = u is not None and u.is_active and recovery_key_state(u) == "set"
+    user_id, checked_hash = (u.id, u.recovery_key_hash) if usable else (None, DUMMY_HASH)
+    db.rollback()  # no row lock and no database connection is held while hashing
+    with timed_operation("recovery_verify"):
+        valid = verify_password(key, checked_hash)
+    if not (usable and valid):
+        if usable:
+            audit(db, None, "PASSWORD_RECOVERY_FAILED", "Auth", username, "Wrong recovery key (the normal sign-in is not affected)")
+            db.commit()
+        raise failed()
     next_key = new_recovery_key()
-    u.password_hash = hash_password(body.new_password)
-    u.recovery_key_hash, u.must_change_password, u.failed_attempts, u.locked_until = hash_password(_clean_key(next_key)), False, 0, None
+    password_hash, next_hash = hash_password(body.new_password), hash_password(_clean_key(next_key))
+    # Single use: under the row lock the key must still be the one that was checked. Of two parallel requests with the
+    # same key, or one racing an Admin reset, only the first gets through.
+    u = db.scalars(select(User).where(User.id == user_id, User.deleted_at.is_(None), User.is_active.is_(True),
+                                      User.recovery_key_hash == checked_hash).with_for_update()).first()
+    if u is None:
+        db.rollback()
+        raise failed()
+    u.password_hash, u.recovery_key_hash = password_hash, next_hash
+    u.must_change_password, u.failed_attempts, u.locked_until = False, 0, None
     revoke_sessions(db, u.id)
     db.add(LoginAttempt(username=username[:100], succeeded=True, ip_address=ip))
+    throttle.clear(db, "recover_ip_user", net, username)
     audit(db, u.id, "PASSWORD_RECOVERED", "Auth", u.username, "Password reset with the recovery key; new key issued; all sessions signed out")
     db.commit()
     return {"recovery_key": next_key}
@@ -427,6 +453,7 @@ def me(user: CurrentUser = Depends(get_current_user)):
 
 @router.post("/change-password", status_code=204)
 def change_password(body: PasswordIn, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    throttle.enforce(db, "confirm_password_user", user.id)
     u = db.get(User, user.id)
     if not verify_password(body.current_password, u.password_hash):
         raise AppError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.", {"current_password": "Current password is incorrect."})
@@ -438,5 +465,6 @@ def change_password(body: PasswordIn, user: CurrentUser = Depends(get_current_us
     u.must_change_password = False
     for s in db.scalars(select(UserSession).where(UserSession.user_id == u.id, UserSession.revoked_at.is_(None), UserSession.id != user.session_id)):
         s.revoked_at = now()  # other devices are signed out; this one stays
+    throttle.clear(db, "confirm_password_user", user.id)
     audit(db, u.id, "PASSWORD_CHANGED", "Auth", u.username, "Password changed")
     db.commit()

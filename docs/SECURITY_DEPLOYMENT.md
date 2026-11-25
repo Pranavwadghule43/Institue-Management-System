@@ -1,4 +1,4 @@
-# IMS security: go-live checklist and operations (23 Nov 2026)
+# IMS security: go-live checklist and operations (23 Nov 2026, Gate 2 corrections 25 Nov 2026)
 
 What the 23 Nov security patches changed, and the steps that must be done outside the code. The findings come from the
 "IMS Security Review — 23 Nov 2026" (SEC-01 … SEC-15).
@@ -9,31 +9,34 @@ What the 23 Nov security patches changed, and the steps that must be done outsid
 | --- | --- | --- |
 | SEC-03 | No hard lock. From the 5th wrong password each try waits longer: 30 s, 1, 2, 4, 8 min, at most 15 min. The 20-failures-per-address limit only stops names that already failed from that address, and a successful sign-in or recovery clears that name's earlier failures. | `backend/app/security.py` |
 | SEC-04 | Not done by decision (23 Nov): sign-in stays password-only, no two-step code. | — |
-| Forgotten password | Every account gets a one-time recovery key, shown once after sign-in. Sign-in page → "Forgot password?" → username + key + new password; a new key is shown at once. It also works during a wait. No key: the Admin resets staff; server command for the Admin. | `security.py`, `pages/Login.tsx`, `pages/SecuritySetup.tsx`, `components/RecoveryKey.tsx` |
+| Forgotten password | Every account gets a one-time recovery key, shown once after sign-in. Sign-in page → "Forgot password?" → username + key + new password; a new key is shown at once. It also works during a wait. Gate 2: tries are limited before any hashing (5 per address and name, 20 per address, in 15 min); wrong keys never affect the normal sign-in. No key: the Admin resets staff; server command for the Admin. | `security.py`, `pages/Login.tsx`, `pages/SecuritySetup.tsx`, `components/RecoveryKey.tsx` |
 | SEC-05 | New-staff and reset passwords are temporary: the person must choose their own before anything else works. | `security.py`, `routers/admin.py`, `pages/SecuritySetup.tsx` |
 | SEC-06 | Uploaded documents are encrypted on disk (Fernet, `DATA_ENC_KEY`; the old name `AADHAAR_ENC_KEY` is still read) and checked against their checksum when opened. Older plain files still open. | `routers/jobs.py` |
 | SEC-07 | Content-Security-Policy in the built `index.html`; `npm run preview` sends it as a header with the other security headers. | `frontend/vite.config.ts` |
 | SEC-08 / SEC-13 | `APP_ENV=production` refuses to start with unsafe settings (http origin, docs on, weak hashing, database TLS without certificate check). `python -m app.cli check-production` lists them. | `backend/app/config.py` |
 | SEC-09 / SEC-10 | Exact package versions with hashes: `backend/requirements.lock`, `backend/requirements-dev.lock`. `opentelemetry-api` 1.45.2. | `backend/` |
-| SEC-11 | Per-user limits per minute: search 60, Excel export 30, document download 60, upload 30, WhatsApp send 20. | `backend/app/ratelimit.py` |
+| SEC-11 | Per-user limits per minute, counted per worker process: search 60, Excel export 30, document download 60, upload 30, WhatsApp send 20 (see section 8). | `backend/app/ratelimit.py` |
+| Gate 2 | Limits of the public sign-in endpoints are in the database, shared by all workers: recovery (above), sign-in 60 per minute per address; signed-in password confirmation 10 per 15 min per user. | `backend/app/throttle.py` |
 | SEC-12 | Password hashing scrypt N=131072 (OWASP); older hashes are upgraded at the next sign-in; at most 2 hashes at once. | `security.py` |
 | SEC-14 | Audit log is append-only in the database (UPDATE / DELETE / TRUNCATE refused). | `backend/sql/2026-11-23_security_patches.sql` |
-| SEC-02 | Encrypted backup / verify / restore script (database + documents). | `backend/scripts/backup_db.py` |
+| SEC-02 | Encrypted backup / verify / restore-test script (database + documents). Gate 2: streamed, no plain-text file anywhere; restores only into a marked, empty, local test database. | `backend/scripts/backup_db.py` |
 
 ## 2. Database steps (shared Supabase: project owner, after approval)
 
-Run in the Supabase SQL editor, in this order. Each file says what it changes; none deletes data.
+Run in the Supabase SQL editor, in this order. Each file says what it changes; none deletes data. Take a backup (section 5) and `verify` it first.
 
 1. `backend/sql/2026-11-23_check_data_api_access.sql` — read-only. Save the result (the "before" picture).
 2. `backend/sql/2026-11-23_security_patches.sql` — **must run before the new backend starts** (2 new `users` columns).
-3. `backend/sql/2026-11-23_lock_down_data_api.sql` — RLS on every table, browser roles removed, role `ims_api` created.
-4. Set the `ims_api` password by hand (never in a file or chat): `ALTER ROLE ims_api WITH LOGIN PASSWORD '…';`
-5. Run step 1 again: parts 1–3 must return no rows.
-6. Point the live API's `DATABASE_URL` at `ims_api.<project-ref>` (session pooler) with
+3. `backend/sql/2026-11-25_security_rate_limits.sql` — **must run before the new backend starts** (shared sign-in limits; without the table every sign-in fails closed).
+4. `backend/sql/2026-11-25_aadhaar_block_new_values.sql` — guard triggers only, see `DPDP_AADHAAR_REMOVAL.md`. Safe before or after the approved deletion, and twice.
+5. `backend/sql/2026-11-23_lock_down_data_api.sql` — RLS on every table, browser roles removed, role `ims_api` with the exact rights listed in the file. It checks itself and rolls back completely if any rule does not hold (the message says which).
+6. Set the `ims_api` password by hand (never in a file or chat): `ALTER ROLE ims_api WITH LOGIN PASSWORD '…';`
+7. Run step 1 again: parts 1–3 must return no rows.
+8. Point the live API's `DATABASE_URL` at `ims_api.<project-ref>` (session pooler) with
    `?sslmode=verify-full&sslrootcert=<path to the Supabase CA certificate>` (download it from Project Settings → Database).
-7. Dashboard → Database → Backups: confirm daily backups are on (point-in-time recovery if the plan has it).
+9. Dashboard → Database → Backups: confirm daily backups are on (point-in-time recovery if the plan has it).
 
-On a laptop database only step 2 is needed: `python C:\Projects\ims-local\apply_sql.py backend\sql\2026-11-23_security_patches.sql`.
+On a laptop database steps 2 and 3 are needed, e.g. `python C:\Projects\ims-local\apply_sql.py backend\sql\2026-11-23_security_patches.sql`.
 `2026-11-23_laptop_only_drop_two_step_columns.sql` removes the three columns the first (two-step) version added on laptops;
 never send it to Supabase, where those columns never existed.
 
@@ -81,12 +84,24 @@ Supabase's own daily backups are the first line. `backend/scripts/backup_db.py` 
 kept off Supabase, and includes the documents folder.
 
 1. Once: `python scripts\backup_db.py new-key` → save the key in a password manager (not next to the backups).
-2. Each night (Windows Task Scheduler, or cron on the server): set `BACKUP_ENC_KEY`, then
-   `python scripts\backup_db.py --env-file <api env file> backup --out D:\IMS-Backups` (keeps the newest 30).
-3. Every month: `verify` the newest file, and once a quarter `restore` it into a **spare** database and open the app
-   against it. The script refuses to restore over the database in `DATABASE_URL`.
+2. Each night (Windows Task Scheduler, or cron on the server): set `BACKUP_ENC_KEY` and `BACKUP_DATABASE_URL`, then
+   `python scripts\backup_db.py --env-file <api env file> backup`. Default folder: `<ims-ui>\_local\backups` (git-ignored).
+   `BACKUP_DATABASE_URL` must be a role that sees every row (the table owner, `postgres` on Supabase). `ims_api` is refused:
+   row level security could hide rows and the backup would be silently incomplete.
+3. Every backup is read back and verified before it gets its name, the name is unique, and no backup is ever overwritten or
+   removed by `backup`. Backups hold schema `public` (all IMS tables) and the documents; Supabase's own schemas are not included.
+4. Every month: `verify` the newest file, and once a quarter a **restore test** on a separate local PostgreSQL:
+   `prepare-restore` creates the empty, marked database `ims_restore_test_…`; `restore … --confirm-disposable <name>` fills it
+   and compares every table's row count with the backup. It is refused unless all of these hold: full address on 127.0.0.1 /
+   ::1 / localhost without options; the name is right, confirmed and marked; the database is completely empty; the server is not
+   a hosted platform; the server is not the one in `DATABASE_URL` / `BACKUP_DATABASE_URL` (which must be reachable when set) nor
+   the one the backup came from; `APP_ENV` is not production; documents only into a new folder in `_local\tmp`.
+5. Retention: `prune` only lists (newest 30 and everything younger than 35 days are kept). After review,
+   `prune --approve <code of that list>` deletes exactly that list, after verifying the newest three backups, and records it.
 
-`pg_dump` must be the same or a newer major version than the server (set `PG_BIN` to its folder).
+`pg_dump` must be the same or a newer major version than the server (set `PG_BIN` to its folder). The plain-text dump is
+never written to disk: not to the Windows Temp folder, nor anywhere else. Backups made before Gate 2 can still be verified and
+restored; that old format is decrypted in memory. Keep the encrypted files of a computer that is replaced or lost off that computer as well.
 
 ## 6. Forgotten passwords (recovery keys for every account)
 
@@ -105,3 +120,21 @@ kept off Supabase, and includes the documents folder.
 
 - `security-check.ps1` (repo root) before every push: tests, `pip-audit` on the lock, `npm audit`.
 - After go-live: repeat the review's checks against the live address; an outside penetration test once a year.
+
+## 8. Workers and request limits (Gate 2)
+
+| Limit | Where counted | With 2+ workers or servers |
+| --- | --- | --- |
+| Recovery key, sign-in per address, password confirmation | database (`security_rate_limits`) | one shared limit; survives restarts |
+| Wait after wrong passwords, 20-failures rule | database (`users`, `login_attempts`) | shared |
+| Search, export, document, upload, WhatsApp (signed-in users only) | memory of each process | limit × number of workers; reset by a restart |
+| Password hashes at once (`PASSWORD_HASH_PARALLEL`) | memory of each process | limit × number of workers (128 MiB each) |
+
+- Client-testing build: start with `--workers 1`, so the per-user limits are exactly the numbers above. More workers are safe
+  for the sign-in limits, but multiply the per-user ones (measured: 400 searches, 1 worker let 60 through, 4 workers 205 of a possible 240).
+- The per-address limits need the real client address: run behind one trusted proxy with `--proxy-headers` and
+  `--forwarded-allow-ips <only that proxy>`. Without it, everyone shares the proxy's address and the limits; with `*`, a client
+  could invent addresses. Never expose the Uvicorn port directly next to the proxy.
+- People behind one office address share its limits: an abuser inside the office can make the others wait up to 15 minutes at
+  *Forgot password* (5 tries per name, 20 in all) or up to 1 minute at sign-in (60 tries). The server console reset always works.
+- A distributed attack from many addresses is limited per address only; put the proxy's own rate limit or a WAF in front for go-live.

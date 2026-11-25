@@ -142,6 +142,19 @@ class LoginAttempt(Base):
     ip_address: Mapped[str | None] = mapped_column(String(64))
 
 
+class SecurityRateLimit(Base):
+    """Shared counters of app/throttle.py (backend/sql/2026-11-25_security_rate_limits.sql). Digests only, no addresses."""
+    __tablename__ = "security_rate_limits"
+    __table_args__ = (
+        CheckConstraint("hits > 0", name="security_rate_limits_hits_check"),
+        Index("idx_security_rate_limits_window", "window_start"),
+    )
+    bucket: Mapped[str] = mapped_column(String(40), primary_key=True)
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    hits: Mapped[int] = mapped_column(Integer)
+
+
 # ----------------------------------------------------------------- settings / ids / files
 
 class InstituteSettings(Base):
