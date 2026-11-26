@@ -21,7 +21,7 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy.engine import make_url
 
-from conftest import LOCAL_TMP, TEST_DATABASE_URL, ok
+from conftest import LOCAL_TMP, TEST_DATABASE_URL, ok, start_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import backup_db as B  # noqa: E402
@@ -37,13 +37,13 @@ def url(u, **kw):
 
 @pytest.fixture(scope="module")
 def spare():
-    srv = pgserver.get_server(tempfile.mkdtemp(prefix="ims-spare-"), cleanup_mode="delete")
-    u = make_url(srv.get_uri())
+    uri, stop = start_server("ims-spare-")
+    u = make_url(uri)
     with psycopg.connect(url(u), autocommit=True) as c:
         c.execute("CREATE ROLE other_user LOGIN SUPERUSER")
         c.execute("CREATE ROLE weak_user LOGIN CREATEROLE")
     yield u
-    srv.cleanup()
+    stop()
 
 
 @pytest.fixture(autouse=True)

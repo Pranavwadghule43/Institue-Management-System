@@ -3,6 +3,9 @@
 The schema is built from app.models plus the account-limit trigger copied from the live DB.
 IMS_TEST_API_ROLE=1 runs every API request as the limited ims_api role of sql/2026-11-23_lock_down_data_api.sql, so the
 whole suite proves that role has the rights the API needs.
+IMS_TEST_PG_BIN=<folder with initdb, pg_ctl, pg_dump> (Gate 3) runs the throwaway servers with THOSE binaries instead of the
+PostgreSQL 16 that ships with pgserver, e.g. PostgreSQL 17 like Supabase. The folder goes first on PATH, so backup_db.py
+uses the same pg_dump. Data folders stay in _local/tmp and are removed afterwards.
 """
 import os
 import tempfile
@@ -16,12 +19,48 @@ LOCAL_TMP = next((p for p in _here.parents if p.name == "_local"), _here.parents
 LOCAL_TMP.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = os.environ["TMP"] = os.environ["TEMP"] = os.environ["TMPDIR"] = str(LOCAL_TMP)
 
+import atexit
+import shutil
+import socket
+import subprocess
+
 import pgserver
 from cryptography.fernet import Fernet
 
 logging.getLogger("pgserver").setLevel(logging.WARNING)
-_srv = pgserver.get_server(tempfile.mkdtemp(prefix="ims-pg-"), cleanup_mode="delete")
-TEST_DATABASE_URL = _srv.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
+PG_BIN = os.environ.get("IMS_TEST_PG_BIN")
+if PG_BIN:
+    os.environ["PATH"] = PG_BIN + os.pathsep + os.environ["PATH"]
+
+
+def start_server(prefix: str) -> tuple[str, callable]:
+    """A throwaway PostgreSQL server on 127.0.0.1: (libpq URL, cleanup). pgserver's unless IMS_TEST_PG_BIN is set."""
+    if not PG_BIN:
+        srv = pgserver.get_server(tempfile.mkdtemp(prefix=prefix), cleanup_mode="delete")
+        return srv.get_uri(), srv.cleanup
+    home = Path(tempfile.mkdtemp(prefix=prefix))
+    data, exe = home / "data", (lambda n: str(Path(PG_BIN) / n))
+    subprocess.run([exe("initdb"), "-D", str(data), "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale=C"],
+                   check=True, capture_output=True)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    subprocess.run([exe("pg_ctl"), "-D", str(data), "-l", str(home / "server.log"), "-w", "-t", "60", "start",
+                    "-o", f"-p {port} -c listen_addresses=127.0.0.1"], check=True, timeout=120,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no pipe: the server keeps it open
+    done = []
+
+    def cleanup():
+        if not done:
+            done.append(1)
+            subprocess.run([exe("pg_ctl"), "-D", str(data), "-m", "immediate", "-w", "stop"], capture_output=True)
+            shutil.rmtree(home, ignore_errors=True)
+    atexit.register(cleanup)
+    return f"postgresql://postgres@127.0.0.1:{port}/postgres", cleanup
+
+
+_uri, _stop = start_server("ims-pg-")
+TEST_DATABASE_URL = _uri.replace("postgresql://", "postgresql+psycopg://", 1)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DATA_ENC_KEY"] = Fernet.generate_key().decode()  # documents (25 Nov: renamed from AADHAAR_ENC_KEY)
 # Fast password hashes for the test suites (production refuses less than 131072).
@@ -63,7 +102,7 @@ CREATE TRIGGER ims_account_cap_before_role_update BEFORE UPDATE OF role ON publi
 """
 
 if engine.url != make_url(TEST_DATABASE_URL):
-    raise RuntimeError("IMS test fixtures require their disposable pgserver database.")
+    raise RuntimeError("IMS test fixtures require their disposable local database.")
 
 Base.metadata.create_all(engine, tables=[table for table in Base.metadata.sorted_tables if table not in (WhatsAppDocumentDelivery.__table__, SecurityRateLimit.__table__)])
 with engine.begin() as c:
@@ -72,8 +111,10 @@ with engine.begin() as c:
     c.exec_driver_sql("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO anon, authenticated, service_role")
 with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
     API_ROLE = os.environ.get("IMS_TEST_API_ROLE") == "1"
-    for name in ["2026-11-19_whatsapp_document_deliveries.sql", "2026-11-25_security_rate_limits.sql"] + ["2026-11-25_aadhaar_block_new_values.sql", "2026-11-23_lock_down_data_api.sql"] * API_ROLE:
+    for name in ["2026-11-19_whatsapp_document_deliveries.sql", "2026-11-25_security_rate_limits.sql"] + ["2026-11-26_aadhaar_final_removal.sql", "2026-11-23_lock_down_data_api.sql"] * API_ROLE:
         migration = Path(__file__).resolve().parents[1] / "sql" / name
+        if "aadhaar_final_removal" in name:
+            c.exec_driver_sql("SET ims.aadhaar_deletion_approval = 'TEST-CHANGE-001'")
         c.exec_driver_sql(migration.read_text(encoding="utf-8"), execution_options={"no_parameters": True})
 
 if API_ROLE:

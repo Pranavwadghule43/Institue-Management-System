@@ -23,18 +23,27 @@ What the 23 Nov security patches changed, and the steps that must be done outsid
 
 ## 2. Database steps (shared Supabase: project owner, after approval)
 
-Run in the Supabase SQL editor, in this order. Each file says what it changes; none deletes data. Take a backup (section 5) and `verify` it first.
+Run in the Supabase SQL editor (or psql with `-v ON_ERROR_STOP=1`), in this order (Gate 3: tested in this order on
+PostgreSQL 17). Each file says what it changes; only step 7 is destructive (it drops six empty Aadhaar columns). Take a
+backup (section 5) and `verify` it first.
 
-1. `backend/sql/2026-11-23_check_data_api_access.sql` — read-only. Save the result (the "before" picture).
-2. `backend/sql/2026-11-23_security_patches.sql` — **must run before the new backend starts** (2 new `users` columns).
-3. `backend/sql/2026-11-25_security_rate_limits.sql` — **must run before the new backend starts** (shared sign-in limits; without the table every sign-in fails closed).
-4. `backend/sql/2026-11-25_aadhaar_block_new_values.sql` — guard triggers only, see `DPDP_AADHAAR_REMOVAL.md`. Safe before or after the approved deletion, and twice.
-5. `backend/sql/2026-11-23_lock_down_data_api.sql` — RLS on every table, browser roles removed, role `ims_api` with the exact rights listed in the file. It checks itself and rolls back completely if any rule does not hold (the message says which).
-6. Set the `ims_api` password by hand (never in a file or chat): `ALTER ROLE ims_api WITH LOGIN PASSWORD '…';`
-7. Run step 1 again: parts 1–3 must return no rows.
-8. Point the live API's `DATABASE_URL` at `ims_api.<project-ref>` (session pooler) with
-   `?sslmode=verify-full&sslrootcert=<path to the Supabase CA certificate>` (download it from Project Settings → Database).
-9. Dashboard → Database → Backups: confirm daily backups are on (point-in-time recovery if the plan has it).
+1. `backend/sql/2026-11-23_check_data_api_access.sql` and `2026-11-25_aadhaar_inventory_READ_ONLY.sql` — read-only. Save the results (the "before").
+2. Encrypted backup and `verify` (section 5), with PostgreSQL 17 client tools.
+3. `backend/sql/2026-11-23_security_patches.sql` — **must run before the new backend starts** (2 new `users` columns, append-only audit log).
+4. `backend/sql/2026-11-25_security_rate_limits.sql` — **must run before the new backend starts** (shared sign-in limits; without the table every sign-in fails closed).
+5. Stop every old backend (any build that still reads the Aadhaar columns) and start the reviewed release, still on the current login.
+6. Internal change record for the Aadhaar removal (see `DPDP_AADHAAR_REMOVAL.md`, step 4). No client approval is needed.
+7. In one session: `SET ims.aadhaar_deletion_approval = '<change reference>';` then `backend/sql/2026-11-26_aadhaar_final_removal.sql`. It replaces the two 25 Nov Aadhaar files (removed). Refuses without the reference, if any value remains, or if something else depends on the columns.
+8. `backend/sql/2026-11-23_lock_down_data_api.sql` — RLS on every table, browser roles removed, role `ims_api` with the exact rights listed in the file. It checks itself and rolls back completely if any rule does not hold (the message says which).
+9. Set the `ims_api` password by hand (never in a file or chat): `ALTER ROLE ims_api WITH LOGIN PASSWORD '…';`
+10. Run step 1 again: check parts 1–3 return no rows; inventory shows no Aadhaar column or document.
+11. Point the live API's `DATABASE_URL` at `ims_api.<project-ref>` (session pooler) with
+    `?sslmode=verify-full&sslrootcert=<path to the Supabase CA certificate>` (download it from Project Settings → Database), and restart it.
+12. `scripts/aadhaar_documents.py` on the server that holds `FILE_STORAGE_ROOT`: inventory, dry run, then `delete --confirm --change-ref <ref>`.
+13. Dashboard → Database → Backups: confirm daily backups are on (point-in-time recovery if the plan has it).
+
+Not part of the sequence: `2026-11-26_aadhaar_schema_guard_OPTIONAL.sql` (a database-wide event trigger; only with the
+project owner's agreement) and `2026-11-23_laptop_only_drop_two_step_columns.sql` (laptop databases only, never Supabase).
 
 On a laptop database steps 2 and 3 are needed: apply `backend\sql\2026-11-23_security_patches.sql` and
 `backend\sql\2026-11-25_security_rate_limits.sql` to that laptop database with the usual SQL tool.

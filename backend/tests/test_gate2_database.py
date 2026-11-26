@@ -1,5 +1,6 @@
-"""Gate 2 (25 Nov 2026): the SQL files, applied to disposable local databases only.
-Least-privilege ims_api role, Data API restrictions kept, and Aadhaar migrations that are safe in any order."""
+"""Gate 2 (25 Nov 2026) / Gate 3 (26 Nov 2026): the SQL files, applied to disposable local databases only.
+Least-privilege ims_api role, Data API restrictions kept, and the final Aadhaar removal (Dhruvank's 06f43d6 combined with
+the Gate 2 safeguards), which replaces the 25 Nov block / delete files."""
 import itertools
 import re
 from contextlib import contextmanager
@@ -16,8 +17,9 @@ from conftest import TEST_DATABASE_URL, TRIGGER
 SQL = Path(__file__).resolve().parents[1] / "sql"
 PATCHES, LIMITS, LOCKDOWN = "2026-11-23_security_patches.sql", "2026-11-25_security_rate_limits.sql", "2026-11-23_lock_down_data_api.sql"
 CHECK = "2026-11-23_check_data_api_access.sql"
-BLOCK, DELETE, INVENTORY = "2026-11-25_aadhaar_block_new_values.sql", "2026-11-25_aadhaar_DELETE_requires_approval.sql", "2026-11-25_aadhaar_inventory_READ_ONLY.sql"
-APPROVAL = "SET ims.aadhaar_deletion_approval = 'TEST-APPROVAL-001'"
+FINAL, GUARD, INVENTORY = "2026-11-26_aadhaar_final_removal.sql", "2026-11-26_aadhaar_schema_guard_OPTIONAL.sql", "2026-11-25_aadhaar_inventory_READ_ONLY.sql"
+APPROVAL = "SET ims.aadhaar_deletion_approval = 'TEST-CHANGE-001'"
+CLEAR = "UPDATE enquiries SET aadhaar_ciphertext = NULL, aadhaar_lookup_hash = NULL, aadhaar_last4 = NULL"
 _n = itertools.count(1)
 
 
@@ -284,7 +286,7 @@ def test_rate_limit_migration_runs_twice_and_is_closed(db):
         assert rights(db, role)["security_rate_limits"] == set()
 
 
-# ----------------------------------------------------------------- Aadhaar migrations: any order
+# ----------------------------------------------------------------- final Aadhaar removal (Gate 3)
 
 
 def aadhaar_triggers(name):
@@ -297,6 +299,17 @@ def aadhaar_columns(name):
         return c.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name ~ 'aadhaar'").fetchall()
 
 
+def snapshot(name):
+    """Everything the removal must leave alone: rows (minus the Aadhaar columns), indexes, constraints, audit count."""
+    with connect(name) as c:
+        return [c.execute(q).fetchall() for q in (
+            "SELECT id, enquiry_code, student_name, mobile FROM enquiries ORDER BY id",
+            "SELECT id, full_name FROM students ORDER BY id",
+            "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexdef !~ 'aadhaar' ORDER BY 1",
+            "SELECT conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1",
+            "SELECT count(*) FROM audit_logs WHERE action <> 'AADHAAR_COLUMNS_DROPPED'")]
+
+
 def assert_tables_usable(name):
     add_enquiry(name)
     with connect(name) as c:
@@ -304,49 +317,73 @@ def assert_tables_usable(name):
         c.execute("UPDATE enquiries SET student_name = 'Edited' WHERE enquiry_code = 'EQ-OLD'")
         slot = c.execute("INSERT INTO time_slots (course_id, name, start_time, end_time, days_of_week, capacity) SELECT id, 'A', '08:00', '09:00', 'Mon', 5 FROM courses RETURNING id").fetchone()[0]
         c.execute("""INSERT INTO students (student_code, enquiry_id, full_name, guardian_name, dob, mobile, address, course_id, time_slot_id, admission_date, agreed_fee, net_fee)
-                     SELECT 'UC-1', e.id, 'S', 'G', '2005-01-01', '9000000004', 'A', c.id, %s, '2026-11-25', 7500, 7500
-                       FROM courses c, enquiries e WHERE e.enquiry_code = 'EQ-NEW'""", (slot,))
+                     SELECT %s, e.id, 'S', 'G', '2005-01-01', '9000000004', 'A', c.id, %s, '2026-11-25', 7500, 7500
+                       FROM courses c, enquiries e WHERE e.enquiry_code = 'EQ-NEW'""", (f"UC-{next(_n)}", slot))
         c.execute("UPDATE students SET full_name = 'Edited'")
 
 
-def test_guard_refuses_new_values_only(db):
-    run_file(db, BLOCK)
-    assert {t for _, t in aadhaar_triggers(db)} == {"students", "enquiries", "service_job_documents", "files"}
-    with pytest.raises(psycopg.errors.CheckViolation, match="IMS_AADHAAR_NOT_COLLECTED"):
-        add_enquiry(db, aadhaar_last4="1111")
-    with connect(db) as c:
-        for col in ("aadhaar_ciphertext", "aadhaar_lookup_hash", "aadhaar_last4"):
-            with pytest.raises(psycopg.errors.CheckViolation):
-                c.execute(f"UPDATE enquiries SET {col} = 'zz' WHERE enquiry_code = 'EQ-OLD'")
-        c.execute("UPDATE enquiries SET student_name = 'Still editable' WHERE enquiry_code = 'EQ-OLD'")
-        c.execute("UPDATE enquiries SET aadhaar_ciphertext = NULL, aadhaar_lookup_hash = NULL, aadhaar_last4 = NULL WHERE enquiry_code = 'EQ-OLD'")
-    assert_tables_usable(db)
+def cleared(name):
+    with connect(name) as c:
+        c.execute(CLEAR)
+    return name
+
+
+def dropped_audit(name):
+    with connect(name) as c:
+        return c.execute("SELECT after_data FROM audit_logs WHERE action = 'AADHAAR_COLUMNS_DROPPED'").fetchall()
 
 
 @pytest.mark.parametrize("before", [None, "SET ims.aadhaar_deletion_approval = ''", "SET ims.aadhaar_deletion_approval = '  yes  '"])
-def test_deletion_refuses_without_approval_and_changes_nothing(db, before):
-    run_file(db, BLOCK)
-    state = aadhaar_columns(db), aadhaar_triggers(db)
+def test_final_refuses_without_the_change_reference_and_changes_nothing(db, before):
+    cleared(db)
+    state = aadhaar_columns(db), aadhaar_triggers(db), snapshot(db)
     with pytest.raises(psycopg.errors.InsufficientPrivilege, match="IMS_AADHAAR_DELETION_NOT_APPROVED"):
-        run_file(db, DELETE, before)
-    assert (aadhaar_columns(db), aadhaar_triggers(db)) == state and len(state[0]) == 6
+        run_file(db, FINAL, before)
+    assert (aadhaar_columns(db), aadhaar_triggers(db), snapshot(db)) == state and len(state[0]) == 6
+
+
+def test_final_refuses_while_a_value_remains_and_changes_nothing(db):
+    state = aadhaar_columns(db), snapshot(db)
+    with pytest.raises(psycopg.errors.RaiseException, match=r"Stopped, nothing changed:(.|\n)*enquiries.aadhaar_last4 holds 1 value"):
+        run_file(db, FINAL, APPROVAL)
+    assert (aadhaar_columns(db), snapshot(db)) == state and dropped_audit(db) == []
     with connect(db) as c:
-        assert c.execute("SELECT count(*) FROM enquiries WHERE aadhaar_last4 IS NOT NULL").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM enquiries WHERE aadhaar_last4 IS NOT NULL").fetchone()[0] == 1  # never cleared here
 
 
-@pytest.mark.parametrize("order", [
-    [BLOCK, DELETE], [DELETE, BLOCK], [BLOCK, DELETE, BLOCK], [BLOCK, BLOCK, DELETE, DELETE, BLOCK, BLOCK], [DELETE, DELETE, BLOCK, DELETE],
-], ids=lambda o: "-".join("block" if f == BLOCK else "delete" for f in o))
-def test_any_order_leaves_working_tables(db, order):
-    run_file(db, PATCHES)
-    removed = [run_file(db, f, APPROVAL if f == DELETE else None) for f in order]
-    assert [(0, 1, 0)] in removed  # the one synthetic enquiry value
-    assert aadhaar_columns(db) == []
-    assert {t for _, t in aadhaar_triggers(db)} <= {"service_job_documents", "files"}  # none on tables without the columns
+def test_final_drops_exactly_the_six_columns_keeps_everything_else_and_runs_twice(db):
+    cleared(db)
+    before = snapshot(db)
+    assert run_file(db, FINAL, APPROVAL) == [("columns left", "0", "must be 0"), ("trigger", "ims_refuse_aadhaar_document", "service_job_documents"),
+                                             ("trigger", "ims_refuse_aadhaar_file_name", "files")]
+    assert aadhaar_columns(db) == [] and snapshot(db) == before  # rows, other indexes, constraints and audit entries kept
+    with connect(db) as c:
+        assert c.execute("SELECT count(*) FROM pg_indexes WHERE indexname LIKE '%aadhaar%'").fetchone()[0] == 0  # Aadhaar-only index went too
+    [(entry,)] = dropped_audit(db)
+    assert entry == {"columns": ["enquiries.aadhaar_ciphertext", "enquiries.aadhaar_last4", "enquiries.aadhaar_lookup_hash",
+                                 "students.aadhaar_ciphertext", "students.aadhaar_last4", "students.aadhaar_lookup_hash"],
+                     "change_reference": "TEST-CHANGE-001"}
+    run_file(db, FINAL, APPROVAL)  # second run: nothing to drop, no second audit entry
+    assert len(dropped_audit(db)) == 1 and snapshot(db) == before
     assert_tables_usable(db)
+
+
+@pytest.mark.parametrize("setup, finding", [
+    ("CREATE VIEW peek AS SELECT id, aadhaar_last4 FROM enquiries", "view peek"),
+    ("CREATE INDEX enquiries_mobile_aadhaar ON enquiries (mobile, aadhaar_last4)", "enquiries_mobile_aadhaar"),
+    ("CREATE POLICY aadhaar_peek ON enquiries FOR SELECT TO ims_dev_test USING (aadhaar_last4 IS NULL)", "aadhaar_peek"),
+    ("ALTER TABLE enquiries ADD CONSTRAINT mixed CHECK (aadhaar_last4 IS NULL OR mobile <> '')", "mixed"),
+    ("""CREATE FUNCTION public.reads_it() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM NEW.aadhaar_last4; RETURN NEW; END $f$;
+        CREATE TRIGGER reads_it BEFORE INSERT ON enquiries FOR EACH ROW EXECUTE FUNCTION public.reads_it()""", "trigger reads_it"),
+])
+def test_final_refuses_when_something_else_depends_on_the_columns(db, setup, finding):
+    cleared(db)
     with connect(db) as c:
-        assert c.execute("SELECT count(*), max(after_data ->> 'approval') FROM audit_logs WHERE action = 'AADHAAR_DATA_DELETED'").fetchone() == (1, "TEST-APPROVAL-001")
-        assert c.execute("SELECT count(*) FROM pg_proc WHERE proname = 'ims_refuse_new_aadhaar'").fetchone()[0] == 0
+        c.execute(setup)
+    state = aadhaar_columns(db), snapshot(db)
+    with pytest.raises(psycopg.errors.RaiseException, match=finding):
+        run_file(db, FINAL, APPROVAL)
+    assert (aadhaar_columns(db), snapshot(db)) == state and dropped_audit(db) == []
 
 
 OLD_GUARD = """
@@ -358,31 +395,27 @@ CREATE TRIGGER ims_refuse_new_aadhaar BEFORE INSERT OR UPDATE ON public.enquirie
 DROP_COLUMNS = "".join(f"ALTER TABLE {t} DROP aadhaar_ciphertext, DROP aadhaar_lookup_hash, DROP aadhaar_last4;" for t in ("students", "enquiries"))
 
 
-@pytest.mark.parametrize("fix", [BLOCK, DELETE])
-def test_a_stale_trigger_of_the_first_version_is_repaired(db, fix):
+@pytest.mark.parametrize("columns_gone", [False, True], ids=["guard-then-final", "stale-guard-repaired"])
+def test_the_25_nov_guard_trigger_is_removed_before_its_columns(db, columns_gone):
+    """Databases where the 25 Nov block file (or its first version) was applied: its trigger goes first."""
     with connect(db) as c:
-        c.execute(OLD_GUARD + DROP_COLUMNS)
-    with pytest.raises(psycopg.errors.UndefinedColumn):  # the defect: every insert fails
-        add_enquiry(db)
-    run_file(db, fix, APPROVAL)
+        c.execute(CLEAR + ";" + OLD_GUARD + (DROP_COLUMNS if columns_gone else ""))
+    if columns_gone:
+        with pytest.raises(psycopg.errors.UndefinedColumn):  # the defect it repairs: every insert fails
+            add_enquiry(db)
+    run_file(db, FINAL, APPROVAL)
+    assert {t for _, t in aadhaar_triggers(db)} == {"service_job_documents", "files"}
+    with connect(db) as c:
+        assert c.execute("SELECT count(*) FROM pg_proc WHERE proname = 'ims_refuse_new_aadhaar'").fetchone()[0] == 0
     assert_tables_usable(db)
 
 
-def test_the_guard_survives_columns_dropped_by_hand(db):
-    run_file(db, BLOCK)
-    with connect(db) as c:
-        c.execute(DROP_COLUMNS)
-    assert_tables_usable(db)  # trigger still there, names no column
-    run_file(db, BLOCK)
-    assert not any(t in ("students", "enquiries") for _, t in aadhaar_triggers(db))
-
-
-def test_deletion_with_some_columns_already_gone(db):
-    run_file(db, BLOCK)
+def test_final_with_some_columns_already_gone(db):
+    cleared(db)
     with connect(db) as c:
         c.execute("ALTER TABLE enquiries DROP aadhaar_ciphertext")
-    assert run_file(db, DELETE, APPROVAL) == [(0, 1, 0)]
-    assert aadhaar_columns(db) == []
+    assert run_file(db, FINAL, APPROVAL)[0] == ("columns left", "0", "must be 0")
+    assert aadhaar_columns(db) == [] and len(dropped_audit(db)[0][0]["columns"]) == 5
     assert_tables_usable(db)
 
 
@@ -391,21 +424,25 @@ def test_document_guard(db):
         c.execute("INSERT INTO customers (customer_code, full_name, mobile) VALUES ('CU-1', 'S', '9000000005')")
         job = c.execute("INSERT INTO service_jobs (job_code, customer_id, service_date) SELECT 'SJ-1', id, '2026-11-25' FROM customers RETURNING id").fetchone()[0]
         old, _ = add_doc(c, job, "aadhaar card.pdf", "Aadhaar Card")  # uploaded before the guard
-    run_file(db, BLOCK)
+    run_file(cleared(db), FINAL, APPROVAL)
     with connect(db) as c:
-        job = c.execute("SELECT id FROM service_jobs").fetchone()[0]
         ok_doc, ok_file = add_doc(c, job, "pan.pdf", "PAN Card")
-        add_doc(c, job, "udyog aadhaar.pdf", "Udyog Aadhaar")
+        add_doc(c, job, "udyog aadhaar.pdf", "Udyog Aadhaar")         # MSME registration: allowed
+        add_doc(c, job, "UDYOG-AADHAAR certificate.pdf", None)
         for sql in ("UPDATE service_job_documents SET document_type = 'Aadhaar Card' WHERE id = %s" % ok_doc,
-                    "UPDATE files SET original_name = 'my aadhar.pdf' WHERE id = %s" % ok_file):
-            with pytest.raises(psycopg.errors.CheckViolation):
+                    "UPDATE files SET original_name = 'my aadhar.pdf' WHERE id = %s" % ok_file,
+                    "UPDATE files SET original_name = 'uidai letter.pdf' WHERE id = %s" % ok_file):
+            with pytest.raises(psycopg.errors.CheckViolation, match="IMS_AADHAAR_NOT_COLLECTED"):
                 c.execute(sql)
-        with pytest.raises(psycopg.errors.CheckViolation):
-            add_doc(c, job, "scan.pdf", "Aadhar")
+        for name, kind in (("scan.pdf", "Aadhar"), ("e-aadhaar.pdf", None), ("x.pdf", "UIDAI letter")):
+            with pytest.raises(psycopg.errors.CheckViolation, match="IMS_AADHAAR_NOT_COLLECTED"):
+                add_doc(c, job, name, kind)
         c.execute("UPDATE service_job_documents SET deleted_at = now() WHERE id = %s", (old,))  # hiding an old one works
-        c.execute("UPDATE service_job_documents SET deleted_at = NULL WHERE id = %s", (old,))
-    run_file(db, PATCHES)
-    assert run_file(db, DELETE, APPROVAL) == [(0, 1, 1)]
+        c.execute("UPDATE files SET original_name = 'aadhaar.pdf' WHERE id = %s", (c.execute(
+            "INSERT INTO files (storage_key, original_name, mime_type, size_bytes) VALUES ('loose', 'a.pdf', 'application/pdf', 1) RETURNING id").fetchone()[0],))
+        cat = c.execute("INSERT INTO service_categories (name) VALUES ('Government services') RETURNING id").fetchone()[0]
+        for name in ("Aadhaar Update", "Aadhar Card Print", "Udyog Aadhaar registration"):  # shop service names stay allowed
+            c.execute("INSERT INTO services (category_id, name, customer_price) VALUES (%s, %s, 50)", (cat, name))
 
 
 def add_doc(c, job, file_name, doc_type):
@@ -417,6 +454,8 @@ def add_doc(c, job, file_name, doc_type):
 def test_inventory_is_read_only_and_runs_before_and_after(db):
     def part2():
         return {r[0]: r[2] for r in run_file(db, INVENTORY) if r[0].startswith("2")}
+    def functions():
+        return {r[1]: r[2] for r in run_file(db, INVENTORY) if r[0] == "1 function"}
     def state():  # it creates one TEMPORARY helper function; nothing stored may change
         with connect(db) as c:
             return [c.execute(q).fetchall() for q in (
@@ -425,22 +464,57 @@ def test_inventory_is_read_only_and_runs_before_and_after(db):
     before = state()
     assert part2() == {"2 enquiries with Aadhaar": "1 of 2", "2 students with Aadhaar": "0 of 0"}
     assert state() == before
-    run_file(db, DELETE, APPROVAL)
+    run_file(cleared(db), FINAL, APPROVAL)
     assert set(part2().values()) == {"columns removed - none stored"}
+    assert set(functions().values()) == {"safeguard (expected): refuses Aadhaar"}
 
 
-@pytest.mark.parametrize("order", [[PATCHES, LIMITS, BLOCK, LOCKDOWN, DELETE, LOCKDOWN, BLOCK], [PATCHES, LIMITS, LOCKDOWN, BLOCK, DELETE]], ids=["a", "b"])
+@pytest.mark.parametrize("order", [[PATCHES, LIMITS, FINAL, LOCKDOWN], [PATCHES, LIMITS, LOCKDOWN, FINAL]], ids=["final-then-lockdown", "lockdown-then-final"])
 def test_whole_chain_twice_then_ims_api_works(db, order):
+    cleared(db)
     for f in order + order:
-        run_file(db, f, APPROVAL if f == DELETE else None)
-    run_file(db, LOCKDOWN)
+        run_file(db, f, APPROVAL if f == FINAL else None)
+    run_file(db, LOCKDOWN)  # its self-check: no web role or ims_api may execute the new trigger functions
+    assert aadhaar_columns(db) == [] and len(dropped_audit(db)) == 1
     with as_role(db, "ims_api") as c:
         c.execute("INSERT INTO enquiries (enquiry_code, student_name, mobile) VALUES ('EQ-9', 'S', '9000000009')")
         c.execute("UPDATE enquiries SET student_name = 'T' WHERE enquiry_code = 'EQ-9'")
-        for sql in ("UPDATE audit_logs SET summary = 'x'", "DELETE FROM audit_logs"):
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        for sql in ("UPDATE audit_logs SET summary = 'x'", "DELETE FROM audit_logs", "ALTER TABLE students ADD aadhaar_last4 text",
+                    "DROP TRIGGER ims_refuse_aadhaar_document ON service_job_documents", "SELECT public.ims_refuse_aadhaar_document()"):
+            with pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.FeatureNotSupported)):
                 c.execute(sql)
     assert_tables_usable(db)
+
+
+def test_ims_api_cannot_run_the_removal(locked):
+    cleared(locked)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        run_file(locked, FINAL, APPROVAL + "; SET ROLE ims_api")
+    assert len(aadhaar_columns(locked)) == 6
+
+
+def test_optional_schema_guard_only_blocks_aadhaar_columns_in_public(db):
+    run_file(cleared(db), FINAL, APPROVAL)
+    with connect(db) as c:
+        c.execute("CREATE ROLE gate3_plain NOLOGIN") if not c.execute("SELECT 1 FROM pg_roles WHERE rolname = 'gate3_plain'").fetchone() else None
+        c.execute("GRANT CREATE ON SCHEMA public TO gate3_plain")
+    run_file(db, GUARD, "SET ROLE gate3_plain")  # a role without the right: a notice, no event trigger
+    with connect(db) as c:
+        assert c.execute("SELECT count(*) FROM pg_event_trigger").fetchone()[0] == 0
+        c.execute("REVOKE CREATE ON SCHEMA public FROM gate3_plain")
+        c.execute("DROP FUNCTION public.ims_refuse_aadhaar_columns()")
+    run_file(db, GUARD)  # the owner (superuser here; postgres on Supabase)
+    with connect(db) as c:
+        assert c.execute("SELECT evtname FROM pg_event_trigger").fetchall() == [("ims_refuse_aadhaar_columns",)]
+        for sql in ("ALTER TABLE students ADD aadhaar_no text", "CREATE TABLE public.t1 (id int, uidai_ref text)",
+                    "CREATE VIEW public.v1 AS SELECT 1 AS adhaar", "CREATE TABLE public.t2 AS SELECT 1 AS aadhar_x"):
+            with pytest.raises(psycopg.errors.CheckViolation, match="IMS_AADHAAR_NOT_COLLECTED"):
+                c.execute(sql)
+        for sql in ("ALTER TABLE customers ADD udyog_aadhaar_number text", "ALTER TABLE customers ADD note2 text",
+                    "CREATE INDEX ON customers (note2)", "CREATE SCHEMA other", "CREATE TABLE other.t (aadhaar text)",
+                    "CREATE TABLE public.ok (id int)", "ALTER TABLE public.ok RENAME TO ok2", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                    "CREATE MATERIALIZED VIEW public.mv AS SELECT 1 AS x", "COMMENT ON TABLE customers IS 'x'", "DROP TABLE public.ok2"):
+            c.execute(sql)  # unrelated schema changes are not affected
 
 
 def test_the_role_list_needs_no_password_or_secret_in_the_file():

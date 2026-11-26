@@ -228,8 +228,9 @@ ALLOWED = {"pdf": ("application/pdf", b"%PDF-"), "png": ("image/png", b"\x89PNG\
 _SENSITIVE = re.compile(r"aadhaar|aadhar|\bpan\b|bank|form ?16|passbook|cheque|voter|licen[cs]e|passport(?! ?photo)", re.I)
 # 25 Nov 2026: IMS no longer accepts Aadhaar documents. ("aadhaar" stays in _SENSITIVE above so documents uploaded before
 # this change remain restricted until the approved cleanup removes them.) "Udyog Aadhaar" is an MSME business
-# registration, not a person's Aadhaar card, so it is not refused.
-_AADHAAR_WORD = re.compile(r"(?<![a-z])(?P<prev>[a-z]+[^a-z]+)?(?:aadhaa?r|aadhar|adhaar|adhar)(?:card)?(?![a-z])")
+# registration, not a person's Aadhaar card, so it is not refused. 26 Nov 2026 (Dhruvank, 06f43d6): "UIDAI" refused too.
+# The refusal happens before the file is read or stored, and neither the file name nor its contents are logged.
+_AADHAAR_WORD = re.compile(r"(?<![a-z])(?P<prev>[a-z]+[^a-z]+)?(?:aadhaa?r|aadhar|adhaar|adhar|uidai)(?:card)?(?![a-z])")
 
 
 def mentions_aadhaar(text: str) -> bool:
