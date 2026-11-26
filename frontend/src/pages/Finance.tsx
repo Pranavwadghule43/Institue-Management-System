@@ -12,8 +12,10 @@ import { date, iso, longDate, money, n, time, toDate } from '../lib/format';
 interface DailyCashData {
   date: string; fees: string; services: string; expenses: string; net: string;
   counts: { receipts: number; paid_bills: number; expenses: number; cancelled_after_payment?: number };
-  collected_on_cancelled_bills?: string;
-  ledger: { at: string; kind: 'Student fee' | 'Service bill' | 'Service bill (cancelled later)' | 'Expense'; ref: string; party: string; mode: PayMode; amount: string }[];
+  collected_on_cancelled_bills?: string; service_refunds?: string; carried_over?: string;
+  carry_overs?: { at: string; to_bill: string; amount: string }[];
+  /* kinds: Student fee, Service bill, Service bill (cancelled later), Service bill (difference after carry-over), Service refund, Expense */
+  ledger: { at: string; kind: string; ref: string; party: string; mode: PayMode; amount: string }[];
   by_mode: { mode: PayMode; label: string; in: string; out: string; net: string }[];
 }
 
@@ -55,6 +57,16 @@ export function DailyCash() {
             {n(data.collected_on_cancelled_bills ?? '0') > 0 && (
               <p className="muted" style={{ margin: '10px 16px 12px', fontSize: 13 }}>
                 <Info style={{ width: 14, height: 14, verticalAlign: -2 }} /> {money(data.collected_on_cancelled_bills ?? '0')} was collected today on {data.counts.cancelled_after_payment} bill(s) cancelled later. It is in the transactions and the payment-mode totals (the drawer), not in revenue.
+              </p>
+            )}
+            {n(data.service_refunds ?? '0') > 0 && (
+              <p className="muted" style={{ margin: '0 16px 12px', fontSize: 13 }}>
+                <Info style={{ width: 14, height: 14, verticalAlign: -2 }} /> {money(data.service_refunds ?? '0')} was refunded today on cancelled bills (cash out, shown in the transactions and the drawer).
+              </p>
+            )}
+            {(data.carry_overs ?? []).length > 0 && (
+              <p className="muted" style={{ margin: '0 16px 12px', fontSize: 13 }}>
+                <Info style={{ width: 14, height: 14, verticalAlign: -2 }} /> Carried over today from earlier payments (no money moved, not in the drawer): {data.carry_overs!.map((c) => `${money(c.amount)} → ${c.to_bill}`).join(', ')}.
               </p>
             )}
           </section>

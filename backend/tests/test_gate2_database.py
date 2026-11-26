@@ -17,6 +17,7 @@ from conftest import TEST_DATABASE_URL, TRIGGER
 SQL = Path(__file__).resolve().parents[1] / "sql"
 PATCHES, LIMITS, LOCKDOWN = "2026-11-23_security_patches.sql", "2026-11-25_security_rate_limits.sql", "2026-11-23_lock_down_data_api.sql"
 CHECK = "2026-11-23_check_data_api_access.sql"
+ADJ = "2026-11-26_service_bill_adjustments.sql"
 FINAL, GUARD, INVENTORY = "2026-11-26_aadhaar_final_removal.sql", "2026-11-26_aadhaar_schema_guard_OPTIONAL.sql", "2026-11-25_aadhaar_inventory_READ_ONLY.sql"
 APPROVAL = "SET ims.aadhaar_deletion_approval = 'TEST-CHANGE-001'"
 CLEAR = "UPDATE enquiries SET aadhaar_ciphertext = NULL, aadhaar_lookup_hash = NULL, aadhaar_last4 = NULL"
@@ -515,6 +516,84 @@ def test_optional_schema_guard_only_blocks_aadhaar_columns_in_public(db):
                     "CREATE TABLE public.ok (id int)", "ALTER TABLE public.ok RENAME TO ok2", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
                     "CREATE MATERIALIZED VIEW public.mv AS SELECT 1 AS x", "COMMENT ON TABLE customers IS 'x'", "DROP TABLE public.ok2"):
             c.execute(sql)  # unrelated schema changes are not affected
+
+
+# ----------------------------------------------------------------- QA-02 adjustments table (Gate 4 final)
+
+
+def adj_ready(name):
+    """A cancelled paid bill with a user and an audit row, so an adjustment row can be inserted."""
+    with connect(name) as c:
+        uid = c.execute("INSERT INTO users (username, full_name, role) VALUES ('adm', 'A', 'ADMIN') RETURNING id").fetchone()[0]
+        c.execute("INSERT INTO customers (customer_code, full_name, mobile) VALUES ('CU-A', 'S', '9000000005')")
+        job = c.execute("INSERT INTO service_jobs (job_code, customer_id, service_date) SELECT 'SJ-A', id, '2026-11-25' FROM customers RETURNING id").fetchone()[0]
+        bill = c.execute("INSERT INTO service_bills (bill_code, job_id, customer_id, subtotal, grand_total, status) SELECT 'SB-A', %s, id, 500, 500, 'Cancelled' "
+                         "FROM customers RETURNING id", (job,)).fetchone()[0]
+        pay = c.execute("INSERT INTO service_payments (bill_id, amount, payment_mode) VALUES (%s, 500, 'Cash') RETURNING id", (bill,)).fetchone()[0]
+        audit = c.execute("INSERT INTO audit_logs (action, entity_type) VALUES ('BILL_REFUND_RECORDED', 'Service Bill') RETURNING id").fetchone()[0]
+    return {"uid": uid, "bill": bill, "pay": pay, "audit": audit}
+
+
+ADJ_ROW = ("INSERT INTO service_bill_adjustments (kind, source_payment_id, source_bill_id, amount, payment_mode, reason, audit_log_id, idempotency_key, created_by) "
+           "VALUES ('REFUND', %(pay)s, %(bill)s, 50, 'Cash', 'Returned to customer', %(audit)s, %(key)s, %(uid)s)")
+
+
+def test_lock_down_refuses_before_the_adjustments_table_and_changes_nothing(db):
+    with connect(db) as c:
+        c.execute("DROP TABLE IF EXISTS service_bill_adjustments")
+    for f in (PATCHES, LIMITS):
+        run_file(db, f)
+    with pytest.raises(psycopg.errors.RaiseException, match="missing tables: service_bill_adjustments"):
+        run_file(db, LOCKDOWN)
+    assert "SELECT" in rights(db, "anon")["students"]  # rolled back as a whole
+
+
+@pytest.mark.parametrize("repeat", [1, 2], ids=["once", "twice"])
+def test_adjustments_migration_in_the_release_chain(db, repeat):
+    with connect(db) as c:
+        c.execute(CLEAR)
+        c.execute("DROP TABLE IF EXISTS service_bill_adjustments")  # the template comes from the models; build it from the SQL file
+    for _ in range(repeat):
+        for f in (PATCHES, LIMITS, FINAL, ADJ, LOCKDOWN):
+            run_file(db, f, APPROVAL if f == FINAL else None)
+    run_file(db, ADJ)  # re-applying it after lock_down keeps the same narrow rights
+    assert rights(db)["service_bill_adjustments"] == {"SELECT", "INSERT"}
+    for role in ("anon", "authenticated", "ims_dev_test"):
+        assert rights(db, role)["service_bill_adjustments"] == set()
+    with connect(db) as c:
+        assert c.execute("SELECT relrowsecurity FROM pg_class WHERE oid = 'service_bill_adjustments'::regclass").fetchone()[0]
+        assert c.execute("SELECT count(*) FROM pg_policies WHERE tablename = 'service_bill_adjustments' AND 'ims_api' = ANY (roles)").fetchone()[0] == 2
+    assert [r for r in run_file(db, CHECK) if r[0][0] in "123"] == []
+    ids = adj_ready(db)
+    with as_role(db, "ims_api") as c:
+        c.execute(ADJ_ROW, ids | {"key": "k-1"})
+        assert c.execute("SELECT count(*) FROM service_bill_adjustments").fetchone()[0] == 1
+        for sql in ("UPDATE service_bill_adjustments SET amount = 1", "DELETE FROM service_bill_adjustments", "TRUNCATE service_bill_adjustments"):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                c.execute(sql)
+    with connect(db) as c:  # append-only even for the owner
+        for sql in ("UPDATE service_bill_adjustments SET amount = 1", "DELETE FROM service_bill_adjustments"):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="IMS_ADJUSTMENT_APPEND_ONLY"):
+                c.execute(sql)
+
+
+@pytest.mark.parametrize("bad, err", [
+    ({"amount": 0}, "amount_check"), ({"reason": "  no "}, "reason_check"), ({"kind": "CARRY_OVER"}, "shape_check"),
+    ({"kind": "GIFT"}, "kind_check"), ({"payment_mode": None}, "shape_check"),
+])
+def test_adjustment_constraints(db, bad, err):
+    with connect(db) as c:
+        c.execute("DROP TABLE IF EXISTS service_bill_adjustments")
+    run_file(db, ADJ)
+    ids = adj_ready(db)
+    row = {"kind": "REFUND", "amount": 50, "reason": "Returned to customer", "payment_mode": "Cash"} | bad
+    with connect(db) as c, pytest.raises(psycopg.errors.CheckViolation, match=err):
+        c.execute("INSERT INTO service_bill_adjustments (kind, source_payment_id, source_bill_id, amount, payment_mode, reason, audit_log_id, "
+                  "idempotency_key, created_by) VALUES (%(kind)s, %(pay)s, %(bill)s, %(amount)s, %(payment_mode)s, %(reason)s, %(audit)s, 'k', %(uid)s)", ids | row)
+    with connect(db) as c:
+        c.execute(ADJ_ROW, ids | {"key": "dup"})
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            c.execute(ADJ_ROW, ids | {"key": "dup"})
 
 
 def test_the_role_list_needs_no_password_or_secret_in_the_file():

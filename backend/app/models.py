@@ -631,6 +631,37 @@ class ServicePayment(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True)
 
 
+class ServiceBillAdjustment(Base):
+    """QA-02 (Gate 4 final): Admin carry-over of a cancelled bill's payment to its replacement bill, or an actual refund.
+    Append-only (sql/2026-11-26_service_bill_adjustments.sql). The original service_payments row is never changed."""
+    __tablename__ = "service_bill_adjustments"
+    __table_args__ = (
+        CheckConstraint("kind IN ('CARRY_OVER', 'REFUND')", name="service_bill_adjustments_kind_check"),
+        CheckConstraint("amount > 0", name="service_bill_adjustments_amount_check"),
+        CheckConstraint("length(btrim(reason)) >= 5", name="service_bill_adjustments_reason_check"),
+        CheckConstraint("(kind = 'CARRY_OVER' AND target_bill_id IS NOT NULL AND payment_mode IS NULL) OR "
+                        "(kind = 'REFUND' AND target_bill_id IS NULL AND payment_mode IS NOT NULL)", name="service_bill_adjustments_shape_check"),
+        CheckConstraint("target_bill_id IS DISTINCT FROM source_bill_id", name="service_bill_adjustments_not_self_check"),
+        UniqueConstraint("idempotency_key", "source_payment_id", name="service_bill_adjustments_idempotency_key_key"),
+        Index("idx_service_bill_adjustments_source", "source_payment_id"),
+        Index("idx_service_bill_adjustments_target", "target_bill_id"),
+        Index("idx_service_bill_adjustments_created", "created_at"),
+    )
+    id: Mapped[int] = pk()
+    kind: Mapped[str] = mapped_column(String(20))
+    source_payment_id: Mapped[int] = fk("service_payments.id", nullable=False)
+    source_bill_id: Mapped[int] = fk("service_bills.id", nullable=False)
+    target_bill_id: Mapped[int | None] = fk("service_bills.id")
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    payment_mode: Mapped[str | None] = mapped_column(String(30))
+    reference: Mapped[str | None] = mapped_column(String(150))
+    reason: Mapped[str] = mapped_column(Text)
+    audit_log_id: Mapped[int] = fk("audit_logs.id", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(120))
+    created_by: Mapped[int] = fk("users.id", nullable=False)
+    created_at: Mapped[datetime] = created()
+
+
 # ----------------------------------------------------------------- expenses / operations
 
 class ExpenseCategory(Base):

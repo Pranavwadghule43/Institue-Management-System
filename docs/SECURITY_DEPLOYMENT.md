@@ -34,6 +34,7 @@ backup (section 5) and `verify` it first.
 5. Stop every old backend (any build that still reads the Aadhaar columns) and start the reviewed release, still on the current login.
 6. Internal change record for the Aadhaar removal (see `DPDP_AADHAAR_REMOVAL.md`, step 4). No client approval is needed.
 7. In one session: `SET ims.aadhaar_deletion_approval = '<change reference>';` then `backend/sql/2026-11-26_aadhaar_final_removal.sql`. It replaces the two 25 Nov Aadhaar files (removed). Refuses without the reference, if any value remains, or if something else depends on the columns.
+7b. `backend/sql/2026-11-26_service_bill_adjustments.sql` — QA-02 carry-over / refund table (append-only, RLS, closed to the web roles). Must run before step 8, whose list includes it.
 8. `backend/sql/2026-11-23_lock_down_data_api.sql` — RLS on every table, browser roles removed, role `ims_api` with the exact rights listed in the file. It checks itself and rolls back completely if any rule does not hold (the message says which).
 9. Set the `ims_api` password by hand (never in a file or chat): `ALTER ROLE ims_api WITH LOGIN PASSWORD '…';`
 10. Run step 1 again: check parts 1–3 return no rows; inventory shows no Aadhaar column or document.

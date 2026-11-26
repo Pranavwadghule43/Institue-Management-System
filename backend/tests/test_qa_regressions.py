@@ -170,15 +170,16 @@ def test_admission_retry_with_same_key_replays(admin, course, enquiry):
 # ----------------------------------------------------------------- QA-08 (Medium) duplicate admissions
 
 
-@bug("QA-08", "no duplicate check on mobile+course; the same person can be admitted twice via two enquiries")
 def test_same_person_cannot_be_admitted_twice(admin, course):
+    """QA-08 (owner decision 26 Nov 2026): same mobile + same course is not admitted silently. It returns a warning (409) and
+    creates nothing; only the Admin can continue, with a reason (see test_gate4_final.py)."""
     from conftest import admission_body
     for i in range(2):
         e = ok(admin.post("/enquiries", json={"student_name": "Aarav Sharma", "mobile": "9876543210", "course_id": course["id"]}), 201)
         r = admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, paid_now="0", installment_count=1, payment_mode=None))
         if i == 0:
             ok(r, 201)
-    assert r.status_code == 409
+    assert r.status_code == 409 and r.json()["error"]["code"] == "DUPLICATE_ADMISSION_WARNING"
 
 
 # ----------------------------------------------------------------- QA-09 (Medium) bill of a cancelled job can be paid

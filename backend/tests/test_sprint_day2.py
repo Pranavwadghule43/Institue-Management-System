@@ -51,7 +51,7 @@ def test_d2_02_paid_bill_is_locked_for_everyone_and_replacement_gets_a_new_numbe
     rep = ok(admin.post("/service-bills", json={"job_code": job["code"], "items": line}), 201)
     assert rep["code"] != b["code"] and rep["replaces"] == [b["code"]]
     # Open product decision (QA-02): collecting on the replacement is blocked until the refund rule exists.
-    assert admin.post(f"/service-bills/{rep['code']}/pay", json={"payment_mode": "Cash"}).json()["error"]["code"] == "PREVIOUS_PAYMENT_UNRESOLVED"
+    assert admin.post(f"/service-bills/{rep['code']}/pay", json={"payment_mode": "Cash"}).json()["error"]["code"] == "CREDIT_AVAILABLE"
     audit = ok(admin.get("/audit", params={"q": b["code"], "category": "deleted"}))["items"]
     assert audit[0]["action"] == "BILL_CANCELLED" and audit[0]["reason"] == "Wrong service billed"
 

@@ -6,7 +6,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 export const API_URL: string = import.meta.env.DEV ? (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000/api/v1') : import.meta.env.VITE_API_URL;
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public fields: Record<string, string> = {}, public retryAfter = 0) {
+  constructor(public status: number, public code: string, message: string, public fields: Record<string, string> = {}, public retryAfter = 0,
+              public details: Record<string, unknown> | null = null) {
     super(message);
   }
 }
@@ -61,7 +62,7 @@ async function request(path: string, { method = 'GET', body, query, idempotencyK
     throw new ApiError(0, 'NETWORK_ERROR', 'Cannot reach the server. Check your connection and try again.');
   }
   if (!res.ok) {
-    let err = { code: 'HTTP_ERROR', message: `Request failed (${res.status})`, field_errors: {} as Record<string, string> };
+    let err = { code: 'HTTP_ERROR', message: `Request failed (${res.status})`, field_errors: {} as Record<string, string>, details: null as Record<string, unknown> | null };
     try {
       err = (await res.json()).error ?? err;
     } catch {
@@ -69,7 +70,7 @@ async function request(path: string, { method = 'GET', body, query, idempotencyK
     }
     if (res.status === 401 && path !== '/auth/login') onUnauthorized();
     if (res.status === 403 && RESTRICTED.has(err.code)) onRestricted();
-    throw new ApiError(res.status, err.code, err.message, err.field_errors, Number(res.headers.get('Retry-After')) || 0);
+    throw new ApiError(res.status, err.code, err.message, err.field_errors, Number(res.headers.get('Retry-After')) || 0, err.details ?? null);
   }
   return res;
 }

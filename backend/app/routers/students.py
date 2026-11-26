@@ -16,7 +16,7 @@ from ..common import (
     paging, today, user_names, user_ref,
 )
 from ..db import get_db
-from ..errors import bad, conflict, not_found
+from ..errors import AppError, bad, conflict, not_found
 from ..ledger import INSTALLMENT_NO_OFFSET, fee_cols, fee_summary, pct, reallocate, summarize_installments
 from ..models import (
     Course, CourseSubtype, Enquiry, EnquiryActivity, FeeReceipt, FeeReminderEvent, AuditLog, Student, StudentInstallment, StudentPayment,
@@ -95,6 +95,8 @@ class AdmissionIn(In):
     installment_count: int = Field(0, ge=0, le=8)
     first_due_date: date | None = None
     installments: list[InstallmentIn] | None = Field(None, max_length=8)  # hand-set plan; replaces count + first date
+    # QA-08 (approved 26 Nov 2026): the Admin confirms a second admission with the same mobile in the same course
+    duplicate_override_reason: Reason | None = None
 
     @model_validator(mode="after")
     def _rules(self):
@@ -152,6 +154,17 @@ def capacity_warning(db: Session, slot: TimeSlot) -> bool:
     # Capacity is advisory (UI allows over-capacity admission); never a hard block.
     n = db.scalar(select(func.count()).where(Student.time_slot_id == slot.id, Student.status == "Active", Student.deleted_at.is_(None)))
     return n > slot.capacity
+
+
+def duplicate_admissions(db: Session, mobile: str, course_id: int) -> list[dict]:
+    """QA-08: existing admissions with the same (normalized) mobile in the same course. A transaction-scoped advisory lock on
+    (mobile, course) makes two admissions from different enquiries see each other, so concurrent requests behave like
+    one-after-the-other: the second one gets the warning. No uniqueness constraint: siblings may share a parent's number."""
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"ims-admission:{mobile}:{course_id}", 0))))
+    rows = db.execute(select(Student.student_code, Student.full_name, Student.admission_date, Student.status)
+                      .where(Student.mobile == mobile, Student.course_id == course_id, Student.deleted_at.is_(None))
+                      .order_by(Student.admission_date, Student.id)).all()
+    return [{"code": c, "name": n, "admission_date": d.isoformat(), "status": st} for c, n, d, st in rows]
 
 
 def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, idempotency_key: str | None = None) -> dict:
@@ -212,6 +225,14 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
             raise bad("INSTALLMENT_DATE_INVALID", "Choose a first due date that fits the entire plan.", "first_due_date") from exc
     if body.paid_now > 0 and body.payment_mode == "Bank" and not body.payment_reference:
         raise bad("REFERENCE_REQUIRED", "Transaction / UTR reference is required for bank transfers.", "payment_reference")
+    # QA-08: checked last, so the warning only appears for an admission that is otherwise valid
+    duplicates = duplicate_admissions(db, body.mobile, body.course_id)
+    if duplicates and not body.duplicate_override_reason:
+        raise AppError(409, "DUPLICATE_ADMISSION_WARNING",
+                       f"{len(duplicates)} student(s) with this mobile number are already admitted to this course. Siblings may share a "
+                       "number: the Admin can confirm this admission with a reason.", details={"matches": duplicates})
+    if duplicates and not user.is_admin:
+        raise AppError(403, "DUPLICATE_OVERRIDE_ADMIN_ONLY", "Only the Admin can confirm an admission that matches an existing one.")
 
     s = Student(
         student_code=next_code(db, "STUDENT"), enquiry_id=e.id, full_name=body.full_name, guardian_name=body.guardian_name, dob=body.dob,
@@ -229,6 +250,10 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     e.status, e.handling_staff_id = "Converted", user.id
     db.add(EnquiryActivity(enquiry_id=e.id, actor_id=user.id, old_status=old, new_status="Converted", note=f"Student {s.student_code} created"))
     audit(db, user.id, "ENQUIRY_CONVERTED", "Enquiry", e.enquiry_code, f"{e.enquiry_code} converted to {s.student_code}")
+    if duplicates:
+        audit(db, user.id, "ADMISSION_DUPLICATE_OVERRIDE", "Student", s.student_code,
+              f"Admin confirmed {s.student_code} despite {len(duplicates)} admission(s) with the same mobile in {course.code}",
+              after={"matches": [m["code"] for m in duplicates], "enquiry": e.enquiry_code}, reason=body.duplicate_override_reason)
     audit(db, user.id, "STUDENT_CREATED", "Student", s.student_code, f"Admission confirmed - {s.full_name} ({course.code})",
           after={"net_fee": money(net), "paid_now": money(body.paid_now), "installments": len(plan) - 1})
     warn = capacity_warning(db, slot)

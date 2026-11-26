@@ -105,6 +105,15 @@ export interface Bill {
   paid_at: string | null; payment: { amount: Money; mode: PayMode; mode_label: string; reference: string | null } | null;
   cancelled_by: Ref | null; cancelled_at: string | null; cancellation_reason: string | null; replaces: string[];
   institute: { name: string | null; tagline: string | null; address: string | null; phone: string | null; bill_footer: string | null; account_note: string | null };
+  /* QA-02: carried-over / cash split, the job's unapplied credit from cancelled bills, and the adjustment history */
+  settlement?: { carried_over: Money; cash: Money } | null;
+  job_credit?: { available: Money; sources: { bill: string; payment_id: number; paid: Money; mode: PayMode; paid_at: string; available: Money }[] };
+  this_bill_credit?: { payment_id: number; paid: Money; available: Money } | null;
+  adjustments?: BillAdjustment[];
+}
+export interface BillAdjustment {
+  id: number; kind: 'CARRY_OVER' | 'REFUND'; amount: Money; from_bill: string; to_bill: string | null; payment_mode: PayMode | null;
+  reference: string | null; reason: string; original_payment: { id: number; mode: PayMode; paid_at: string }; by: Ref | null; at: string; audit_log_id: number;
 }
 export interface BillRow { code: string; job_code: string; customer: string; items: number; created_at: string; paid_at: string | null; mode: PayMode | null; grand_total: Money; status: BillStatus }
 

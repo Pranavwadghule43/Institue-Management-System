@@ -1,10 +1,12 @@
 """Customers (separate from students) and the Service Master (categories + services)."""
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends
 from pydantic import Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from ..common import In, Mobile, Money, OptMobile, OptStr, OptText, Paging, Str, apply_changes, audit, like, local_date, money, next_code, paginate, paging
+from ..common import ZERO, In, Mobile, Money, OptMobile, OptStr, OptText, Paging, Str, apply_changes, audit, like, local_date, money, next_code, paginate, paging
 from ..db import get_db
 from ..errors import bad, conflict, not_found
 from ..models import Customer, Service, ServiceBill, ServiceCategory, ServiceJob, ServiceJobItem
@@ -100,7 +102,7 @@ def update_customer(code: str, body: CustomerPatch, db: Session = Depends(get_db
 
 
 @router.get("/customers/{code}/history")
-def customer_history(code: str, db: Session = Depends(get_db), _: CurrentUser = Depends(require("customers.view"))):
+def customer_history(code: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require("customers.view"))):
     c = get_customer(db, code)
     # Eager loading (performance): items + their services, and each bill's job, come in batched queries instead of one per row.
     jobs = db.scalars(select(ServiceJob).options(selectinload(ServiceJob.items).joinedload(ServiceJobItem.service))
@@ -113,7 +115,20 @@ def customer_history(code: str, db: Session = Depends(get_db), _: CurrentUser = 
         "bills": [{"code": b.bill_code, "job_code": b.job.job_code, "created_at": b.created_at, "grand_total": money(b.grand_total), "status": b.status} for b in bills],
         "total_paid": money(sum(b.grand_total for b in bills if b.status == "Paid")),
         "unpaid": money(sum(b.grand_total for b in bills if b.status == "Unpaid")),
+        **_customer_credit(db, [b.id for b in bills], user.is_admin),
     }
+
+
+def _customer_credit(db: Session, bill_ids: list[int], admin: bool) -> dict:
+    """QA-02: money received on this customer's cancelled bills, and what became of it (carried over / refunded / unapplied)."""
+    from .bills import adjustments_for, credit_rows  # noqa: PLC0415 - bills imports this module's helpers
+
+    jobs = db.scalars(select(ServiceBill.job_id).where(ServiceBill.id.in_(bill_ids)).distinct()).all() if bill_ids else []
+    rows = [r for j in jobs for r in credit_rows(db, j)]
+    history = adjustments_for(db, bill_ids)
+    return {"unapplied_credit": money(sum((left for *_, left in rows), ZERO)),
+            "refunded": money(sum((Decimal(a["amount"]) for a in history if a["kind"] == "REFUND"), ZERO)),
+            "adjustments": history if admin else []}  # reasons and history: Admin only
 
 
 # ----------------------------------------------------------------- service categories

@@ -92,7 +92,7 @@ def test_pnl_dashboard_and_reports_agree(admin, day):
 
 def test_all_25_reports_run_and_export(admin, day, make_staff):
     catalog = ok(admin.get("/reports"))
-    assert len(catalog) == 25 == len(REPORTS) and all(r["exports"] == ["xlsx"] for r in catalog)
+    assert len(catalog) == 26 == len(REPORTS) and all(r["exports"] == ["xlsx"] for r in catalog)
     for r in catalog:
         res = ok(admin.get(f"/reports/{r['slug']}", params={"page_size": 5}))
         assert len(res["items"]) <= 5 and res["columns"]

@@ -116,7 +116,9 @@ def my_dashboard(db: Session = Depends(get_db), user: CurrentUser = Depends(get_
     start, end = bounds(t, t)
     pays = db.execute(select(P, Student.full_name, FeeReceipt.receipt_code).join(Student, Student.id == P.student_id).outerjoin(FeeReceipt, FeeReceipt.payment_id == P.id)
                       .where(P.collected_by == user.id, P.status == "Valid", P.received_at >= start, P.received_at < end).order_by(P.received_at.desc())).all()
-    bills = db.execute(select(ServiceBill.grand_total, ServicePayment.payment_mode).join(ServicePayment, ServicePayment.bill_id == ServiceBill.id)
+    # Outer join: a bill the Admin settled from a cancelled bill's credit may have no cash payment (QA-02); it still counts
+    # as a bill closed, and only its cash part counts towards the cash to hand over.
+    bills = db.execute(select(ServiceBill.grand_total, ServicePayment.payment_mode, ServicePayment.amount).outerjoin(ServicePayment, ServicePayment.bill_id == ServiceBill.id)
                        .where(ServiceBill.paid_by == user.id, ServiceBill.status == "Paid", ServiceBill.paid_at >= start, ServiceBill.paid_at < end)).all()
     cash_exp = db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(Expense.created_by == user.id, Expense.deleted_at.is_(None),
                                                                                 Expense.expense_date == t, Expense.payment_mode == "Cash")) or ZERO
@@ -124,11 +126,11 @@ def my_dashboard(db: Session = Depends(get_db), user: CurrentUser = Depends(get_
                                                                                    ServiceJobEvent.created_at >= start, ServiceJobEvent.created_at < end))
     mine = exists().where(ServiceJobStaff.job_id == ServiceJob.id, ServiceJobStaff.user_id == user.id)
     open_jobs = db.scalars(select(ServiceJob).where(mine, ServiceJob.status.in_(OPEN)).order_by(ServiceJob.due_date.nulls_last(), ServiceJob.id).limit(20)).all()
-    cash = sum((p.amount for p, *_ in pays if p.payment_mode == "Cash"), ZERO) + sum((amt for amt, mode in bills if mode == "Cash"), ZERO) - cash_exp
+    cash = sum((p.amount for p, *_ in pays if p.payment_mode == "Cash"), ZERO) + sum((paid for _, mode, paid in bills if mode == "Cash"), ZERO) - cash_exp
     return {
         "user": me_payload(user),
         "fees_collected_today": {"amount": money(sum((p.amount for p, *_ in pays), ZERO)), "receipts": len(pays)},
-        "bills_closed_today": {"amount": money(sum((amt for amt, _ in bills), ZERO)), "count": len(bills)},
+        "bills_closed_today": {"amount": money(sum((amt for amt, *_ in bills), ZERO)), "count": len(bills)},
         "jobs_completed_today": done, "open_assigned_jobs": len(open_jobs),
         "cash_to_hand_over": money(cash),
         "assigned_jobs": jobs_payload(db, open_jobs),

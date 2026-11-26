@@ -115,6 +115,7 @@ INSERT INTO ims_api_rights VALUES
   ('service_bills',               'siu',  NULL),
   ('service_bill_items',          'sid',  NULL),   -- lines of an unpaid bill are replaced on edit
   ('service_payments',            'si',   NULL),
+  ('service_bill_adjustments',    'si',   NULL),   -- QA-02 carry-overs / refunds: append-only (2026-11-26_service_bill_adjustments.sql)
   ('whatsapp_document_deliveries','siu',  NULL),
   -- expenses
   ('expense_categories',          'siu',  NULL),

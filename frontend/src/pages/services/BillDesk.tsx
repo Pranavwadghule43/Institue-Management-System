@@ -10,7 +10,8 @@ import { money, n } from '../../lib/format';
 import { PAY_LABEL } from '../../lib/payModes';
 import { billMessage } from '../../lib/whatsapp';
 import { WhatsAppSend } from '../../components/WhatsAppSend';
-import { PrintArea, ServiceBillPrint, billPdf, billPrintData, type BillPrintData, type ServiceLoginDetails } from '../../components/PrintDocs';
+import { PrintArea, ServiceBillPrint, billPaidNote, billPdf, billPrintData, type BillPrintData, type ServiceLoginDetails } from '../../components/PrintDocs';
+import { BillCredit, hasOpenCredit } from './BillCredit';
 import { saveFile } from '../../lib/pdf';
 import NotFound from '../NotFound';
 
@@ -197,7 +198,7 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
     items: lines.map((l) => ({ name: l.name, qty: l.qty, rate: l.rate, amount: l.qty * l.rate })),
     subtotal: sub, discount: disc, total, inst: inst ?? { name: null, tagline: null, address: null, phone: null },
     status: bill?.status === 'Paid' ? 'paid' : bill?.status === 'Cancelled' ? 'cancelled' : null,
-    paidNote: bill?.payment && bill.paid_at ? `Paid in full by ${bill.payment.mode_label}.` : undefined,
+    paidNote: bill ? billPaidNote(bill) : undefined,
   }), [bill, customer, work, includeLogin, username, servicePassword, lines, sub, disc, total, inst]);
 
   const sharePrint = useMemo(() => shareBill ? billPrintData(shareBill) : null, [shareBill]);
@@ -340,6 +341,8 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
             <div className="row-between grand"><span>Grand total</span><span className="num">{money(total)}</span></div>
           </div>
 
+          {bill && <BillCredit bill={bill} />}
+
           <div className="billdesk__job" style={{ borderTop: '1px solid var(--line)' }}>
             <div className="form-grid">
               <Field label="Service login username" htmlFor="pu" hint={bill && usernameDirty ? 'Save changes before sharing the updated username.' : 'Saved with the bill.'}>
@@ -358,7 +361,7 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
             </div>
           </div>
 
-          {editable && (
+          {editable && !hasOpenCredit(bill) && (
             <div className="billdesk__pay">
               <div className="field">
                 <span className="field__label">Payment mode · full amount only</span>
@@ -408,7 +411,7 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
           tone="danger"
           icon={<Ban />}
           title={`Cancel bill ${bill.code}?`}
-          body={`${money(bill.grand_total)} for ${customer?.name} will be excluded from revenue and reports. The bill stays in history.${bill.status === 'Paid' ? ' A replacement bill can’t collect money again until the refund rule is decided.' : ''}`}
+          body={`${money(bill.grand_total)} for ${customer?.name} will be excluded from revenue and reports. The bill stays in history.${bill.status === 'Paid' ? ' The money received stays on record as the customer’s credit: the Admin can carry it over to the replacement bill or record a refund when it is actually returned.' : ''}`}
           confirmLabel="Cancel bill"
           busy={busy}
           disabled={reason.trim().length < 5 || confirmNo.trim().toUpperCase() !== bill.code.toUpperCase()}

@@ -170,9 +170,9 @@ def test_admission_only_accepts_a_compatible_batch(admin, course):
     r = admin.post(f"/enquiries/{enquiry(admin, course)['code']}/convert", json=body)
     assert r.status_code == 400 and r.json()["error"]["code"] == "TIME_SLOT_SUBTYPE_MISMATCH"
     ok(admin.post(f"/enquiries/{enquiry(admin, course, '9876509877')['code']}/convert",
-                  json=admission_body(course, course_subtype_ids=[adv["id"]], time_slot_id=adv_slot["id"])), 201)
+                  json=admission_body(course, course_subtype_ids=[adv["id"]], time_slot_id=adv_slot["id"], mobile="9876509877")), 201)
     ok(admin.post(f"/enquiries/{enquiry(admin, course, '9876509878')['code']}/convert",
-                  json=admission_body(course, course_subtype_ids=[basic["id"]])), 201)  # whole-course slot fits everyone
+                  json=admission_body(course, course_subtype_ids=[basic["id"]], mobile="9876509878")), 201)  # whole-course slot fits everyone
 
 
 def test_compatibility_check_is_read_only_and_database_enforces_same_course():

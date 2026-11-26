@@ -114,7 +114,7 @@ def test_full_payment_lock_cancel_and_replacement(admin, catalog, job, make_staf
     rep = ok(admin.post("/service-bills", json=bill_body(job, catalog)), 201)  # replacement bill, new number
     assert rep["code"] == f"SB-{YEAR}-0002" and rep["replaces"] == [code]
     r = admin.post(f"/service-bills/{rep['code']}/pay", json={"payment_mode": "Cash"})
-    assert r.json()["error"]["code"] == "PREVIOUS_PAYMENT_UNRESOLVED"  # never double-collect
+    assert r.json()["error"]["code"] == "CREDIT_AVAILABLE"  # never double-collect
 
 
 def test_cancelled_jobs_cannot_be_billed_and_unpaid_replacement_can_be_paid(admin, catalog, job):

@@ -32,6 +32,17 @@ These rules apply to every session, script, subagent and tool working on IMS.
     `ssh-add -D`, run by the owner).
 - **Gates:** Gates 3 and 4 are local only. Gate 5 (deployment) needs a new, explicit authorization.
 
+### Developer database access during client testing (owner decision, 26 Nov 2026)
+
+The developer roles `ims_devanshu_dev` and `ims_dhruvank_dev` keep their existing permissions; none of the release
+migrations remove them. Accepted risk: they can still change client-testing records directly. The deployed API uses only
+the restricted `ims_api` role. These operational rules apply; they are rules, not technical controls:
+- no experiments on client records;
+- development testing on isolated local databases only;
+- direct database changes only through the owner's change control;
+- emergency production fixes only with explicit authorization;
+- no unapproved schema migrations during client testing.
+
 ## 2. Runtime
 
 | Item | Setting |

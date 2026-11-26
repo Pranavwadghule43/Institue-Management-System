@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Info, Printer, Save } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import { Avatar, Field, LoadError, Modal, MoneyInput, PageHeader, Segmented } from '../../components/ui';
-import { api, newKey, useQuery, write } from '../../api/client';
+import { ApiError, api, newKey, useQuery, write } from '../../api/client';
 import type { Course, Enquiry, FeeSummary, PayMode, Receipt, Student, TimeSlot } from '../../api/types';
 import { date, iso, money, toPaise } from '../../lib/format';
 import { PayModePicker } from '../../components/PayModePicker';
@@ -15,7 +15,7 @@ import { admissionPrice, MAX_ADMISSION_FEE_PAISE } from '../../lib/admissionPric
 interface AdmitResult { student: Student; fees: FeeSummary; capacity_warning: boolean; receipt: Receipt | null }
 
 export default function Admission() {
-  const { toast } = useApp();
+  const { toast, role } = useApp();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const code = params.get('enquiry');
@@ -106,7 +106,10 @@ export default function Admission() {
   const err = (k: string, server?: string) => (submitted ? errors[k] : undefined) ?? (server ? serverErrors[server] : undefined);
 
 
-  const submit = async () => {
+  /* QA-08 (approved 26 Nov 2026): same mobile + same course -> warning; only the Admin can continue, with a reason. */
+  const [duplicates, setDuplicates] = useState<{ code: string; name: string; admission_date: string; status: string }[] | null>(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const submit = async (override?: string) => {
     setSubmitted(true);
     if (Object.keys(errors).length) {
       toast('error', 'Please fix the highlighted fields', `${Object.keys(errors).length} field(s) need attention`);
@@ -124,10 +127,17 @@ export default function Admission() {
           course_id: Number(f.courseId), course_subtype_ids: selectedSubtypeIds, time_slot_id: Number(f.batchId),
           discount: String(discount), paid_now: String(initial), payment_mode: initial > 0 ? f.mode : null, payment_reference: f.reference || null,
           installments: balance > 0 ? plan.map((r) => ({ due_date: r.due, amount: String(r.amount) })) : [],
+          ...(override ? { duplicate_override_reason: override } : {}),
         },
       }));
+      setDuplicates(null);
       setDone(res);
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'DUPLICATE_ADMISSION_WARNING') {
+        setDuplicates((error.details?.matches as typeof duplicates) ?? []);
+        setOverrideReason('');
+        return;
+      }
       setServerErrors((error as { fields?: Record<string, string> }).fields ?? {});
       toast('error', errText(error));
     } finally {
@@ -143,6 +153,29 @@ export default function Admission() {
       <PageHeader title="Confirm admission" sub={enquiry ? `From enquiry ${enquiry.code}. Complete the remaining details and save admission.` : 'Open an enquiry to confirm admission.'} crumbs={[['Enquiries', '/enquiries'], ['Confirm admission']]} />
       {!code && <div className="callout warning" style={{ marginBottom: 16 }}><Info /> <span>Select an enquiry first. <Link to="/enquiries">Open enquiries</Link></span></div>}
       {converted && <div className="callout warning" style={{ marginBottom: 16 }}><Info /> <span>This enquiry is already converted. <Link to={`/students/${enquiry!.student_code}`}>View student</Link></span></div>}
+      {duplicates && (
+        <div className="callout warning" style={{ marginBottom: 16 }} role="alert">
+          <AlertTriangle />
+          <div style={{ flex: 1 }}>
+            <strong>Possible duplicate admission.</strong> This mobile number is already used for {duplicates.length} admission(s) in this course:
+            <ul style={{ margin: '6px 0' }}>
+              {duplicates.map((d) => <li key={d.code}><span className="id">{d.code}</span> · {d.name} · admitted {date(d.admission_date)} · {d.status}</li>)}
+            </ul>
+            Nothing was saved. Siblings can share a parent’s number.{' '}
+            {role === 'Admin' ? (
+              <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+                <Field label="Reason for admitting anyway" required htmlFor="dupr" hint="Minimum 5 characters — recorded in the audit log">
+                  <textarea id="dupr" className="textarea" rows={2} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+                </Field>
+                <div className="row" style={{ gap: 8 }}>
+                  <button className="btn btn-primary" disabled={busy || overrideReason.trim().length < 5} onClick={() => submit(overrideReason.trim())}>Admit anyway (Admin)</button>
+                  <button className="btn btn-secondary" onClick={() => setDuplicates(null)}>Back</button>
+                </div>
+              </div>
+            ) : <span>Only the Admin can confirm this admission: ask the Admin to open this enquiry and confirm it.</span>}
+          </div>
+        </div>
+      )}
 
       <div className="two-col wide-side">
         <div className="panel">
@@ -348,7 +381,7 @@ export default function Admission() {
               )}
             </div>
             <div className="panel__foot" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-              <button className="btn btn-primary btn-lg btn-block" onClick={submit} disabled={busy || !enquiry || converted}>
+              <button className="btn btn-primary btn-lg btn-block" onClick={() => submit()} disabled={busy || !enquiry || converted}>
                 {busy ? <span className="spinner" /> : <Save />}
                 {busy ? 'Saving admission…' : 'Save admission'}
               </button>

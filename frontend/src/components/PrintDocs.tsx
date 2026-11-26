@@ -223,13 +223,25 @@ export function receiptPrintData(r: Receipt): ReceiptPrintData {
   };
 }
 
+/** Paid note on the bill: full payment, or (QA-02) credit carried over from a cancelled bill plus any difference collected. */
+export function billPaidNote(b: Bill): string | undefined {
+  if (b.status !== 'Paid' || !b.paid_at) return undefined;
+  const carried = Number(b.settlement?.carried_over ?? 0);
+  if (carried > 0) {
+    const from = b.adjustments?.filter((a) => a.kind === 'CARRY_OVER' && a.to_bill === b.code).map((a) => a.from_bill) ?? [];
+    const cash = b.payment ? ` + ₹${Number(b.payment.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} by ${b.payment.mode_label}` : '';
+    return `Paid: ₹${carried.toLocaleString('en-IN', { minimumFractionDigits: 2 })} carried over from ${[...new Set(from)].join(', ') || 'a cancelled bill'}${cash}.`;
+  }
+  return b.payment ? `Paid in full by ${b.payment.mode_label}.` : undefined;
+}
+
 export function billPrintData(b: Bill): BillPrintData {
   return {
     billNo: b.code, date: b.created_at, customerName: b.customer.name, mobile: b.customer.mobile,
     work: b.job.application_name || b.items.map((i) => i.name).join(', '),
     items: b.items.map((i) => ({ name: i.name, qty: i.quantity, rate: i.rate, amount: i.line_amount })), subtotal: b.subtotal, discount: b.discount,
     total: b.grand_total, inst: b.institute, status: b.status === 'Paid' ? 'paid' : b.status === 'Cancelled' ? 'cancelled' : null,
-    paidNote: b.payment && b.paid_at ? `Paid in full by ${b.payment.mode_label}.` : undefined,
+    paidNote: billPaidNote(b),
   };
 }
 

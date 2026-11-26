@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from sqlalchemy import exists, func, or_, select
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from ..common import PAY_LABEL, PAY_MODES, ZERO, Paging, bounds, like, local_date, money, now, paging, today, user_names
 from ..config import settings
@@ -22,7 +22,7 @@ from ..db import get_db
 from ..errors import AppError, not_found
 from ..ledger import fee_cols, series
 from ..models import (
-    AuditLog, Course, Customer, Expense, ExpenseCategory, FeeReceipt, Service, ServiceBill, ServiceBillItem, ServiceJob, ServiceJobEvent,
+    AuditLog, Course, Customer, Expense, ExpenseCategory, FeeReceipt, Service, ServiceBill, ServiceBillAdjustment, ServiceBillItem, ServiceJob, ServiceJobEvent,
     ServiceJobItem, ServiceJobStaff, ServicePayment, Student, StudentInstallment, StudentPayment as P, TimeSlot, User,
 )
 from ..security import CurrentUser, require
@@ -177,9 +177,14 @@ def expense_report(db, f):
 
 
 def _paid_bills(db, f):
+    """Paid bills (revenue) with their cash payment, if any. A replacement bill settled from a cancelled bill's credit has
+    no cash payment, or only the difference collected (QA-02); it is still listed, with the carried-over part."""
     start, end = _range(f)
-    stmt = (select(ServiceBill, Customer.full_name, ServiceJob.job_code, ServicePayment.payment_mode).join(Customer, Customer.id == ServiceBill.customer_id)
-            .join(ServiceJob, ServiceJob.id == ServiceBill.job_id).join(ServicePayment, ServicePayment.bill_id == ServiceBill.id)
+    carried = (select(ServiceBillAdjustment.target_bill_id.label("bid"), func.sum(ServiceBillAdjustment.amount).label("carried"))
+               .where(ServiceBillAdjustment.kind == "CARRY_OVER").group_by(ServiceBillAdjustment.target_bill_id).subquery())
+    stmt = (select(ServiceBill, Customer.full_name, ServiceJob.job_code, ServicePayment.payment_mode, ServicePayment.amount, carried.c.carried)
+            .join(Customer, Customer.id == ServiceBill.customer_id).join(ServiceJob, ServiceJob.id == ServiceBill.job_id)
+            .outerjoin(ServicePayment, ServicePayment.bill_id == ServiceBill.id).outerjoin(carried, carried.c.bid == ServiceBill.id)
             .where(ServiceBill.status == "Paid", ServiceBill.paid_at >= start, ServiceBill.paid_at < end).order_by(ServiceBill.paid_at.desc()))
     if f.payment_mode:
         stmt = stmt.where(ServicePayment.payment_mode == f.payment_mode)
@@ -188,11 +193,17 @@ def _paid_bills(db, f):
     return db.execute(stmt).all()
 
 
+def _mode_label(mode, carried) -> str:
+    if carried and mode:
+        return f"{PAY_LABEL[mode]} + carried over"
+    return "Carried over" if carried else PAY_LABEL[mode]
+
+
 def service_income(db, f):
     rows = _paid_bills(db, f)
     names = user_names(db, [b.paid_by for b, *_ in rows])
-    return [{"bill": b.bill_code, "paid_on": b.paid_at, "customer": c, "job": j, "mode": PAY_LABEL[m], "paid_by": names.get(b.paid_by), "amount": b.grand_total}
-            for b, c, j, m in rows]
+    return [{"bill": b.bill_code, "paid_on": b.paid_at, "customer": c, "job": j, "mode": _mode_label(m, carried), "paid_by": names.get(b.paid_by),
+             "carried_over": carried or ZERO, "amount": b.grand_total} for b, c, j, m, _, carried in rows]
 
 
 def daily_cash(db, f):
@@ -324,12 +335,19 @@ def staff_service(db, f):
 
 
 def service_payment(db, f):
+    """Paid bills (revenue) split by how they were paid: cash part by payment mode, carried-over credit on its own row."""
     rows = _paid_bills(db, f)
     agg = {m: [0, ZERO] for m in PAY_MODES}
-    for b, _, _, m in rows:
-        agg[m][0] += 1
-        agg[m][1] += b.grand_total
-    return [{"mode": PAY_LABEL[m], "bills": n, "amount": a} for m, (n, a) in agg.items()]
+    carried_row = [0, ZERO]
+    for b, _, _, m, cash, carried in rows:
+        if m:
+            agg[m][0] += 1
+            agg[m][1] += cash
+        if carried:
+            carried_row[0] += 1
+            carried_row[1] += carried
+    out = [{"mode": PAY_LABEL[m], "bills": n, "amount": a} for m, (n, a) in agg.items()]
+    return out + ([{"mode": "Carried over (credit from a cancelled bill)", "bills": carried_row[0], "amount": carried_row[1]}] if carried_row[0] else [])
 
 
 def cancelled_bills(db, f):
@@ -338,10 +356,40 @@ def cancelled_bills(db, f):
                       .join(ServiceJob, ServiceJob.id == ServiceBill.job_id)
                       .where(ServiceBill.status == "Cancelled", ServiceBill.cancelled_at >= start, ServiceBill.cancelled_at < end)
                       .order_by(ServiceBill.cancelled_at.desc())).all()
-    paid = set(db.scalars(select(ServicePayment.bill_id).where(ServicePayment.bill_id.in_([b.id for b, *_ in rows]))))
+    pays = {p.bill_id: p for p in db.scalars(select(ServicePayment).where(ServicePayment.bill_id.in_([b.id for b, *_ in rows])))}
+    target = aliased(ServiceBill)
+    used = defaultdict(lambda: {"CARRY_OVER": ZERO, "REFUND": ZERO})
+    for pid, k, amount in db.execute(select(ServiceBillAdjustment.source_payment_id, ServiceBillAdjustment.kind, func.sum(ServiceBillAdjustment.amount))
+                                     .outerjoin(target, target.id == ServiceBillAdjustment.target_bill_id)
+                                     .where(ServiceBillAdjustment.source_payment_id.in_([p.id for p in pays.values()]),
+                                            or_(ServiceBillAdjustment.kind == "REFUND", target.status != "Cancelled"))
+                                     .group_by(ServiceBillAdjustment.source_payment_id, ServiceBillAdjustment.kind)):
+        used[pid][k] += amount
     names = user_names(db, [b.cancelled_by for b, *_ in rows])
-    return [{"bill": b.bill_code, "customer": c, "job": j, "reason": b.cancellation_reason, "was_paid": "Yes" if b.id in paid else "No",
-             "amount": b.grand_total, "cancelled_by": names.get(b.cancelled_by), "cancelled_at": b.cancelled_at} for b, c, j in rows]
+    out = []
+    for b, c, j in rows:
+        p = pays.get(b.id)
+        u = used[p.id] if p else {"CARRY_OVER": ZERO, "REFUND": ZERO}
+        out.append({"bill": b.bill_code, "customer": c, "job": j, "reason": b.cancellation_reason, "was_paid": "Yes" if p else "No",
+                    "amount": b.grand_total, "paid": p.amount if p else ZERO, "carried_over": u["CARRY_OVER"], "refunded": u["REFUND"],
+                    "credit_left": (p.amount - u["CARRY_OVER"] - u["REFUND"]) if p else ZERO,
+                    "cancelled_by": names.get(b.cancelled_by), "cancelled_at": b.cancelled_at})
+    return out
+
+
+def service_adjustments(db, f):
+    """QA-02: every carry-over and refund in the period (Admin actions, append-only)."""
+    start, end = _range(f)
+    src, dst = aliased(ServiceBill), aliased(ServiceBill)
+    rows = db.execute(select(ServiceBillAdjustment, src.bill_code, dst.bill_code, Customer.full_name)
+                      .join(src, src.id == ServiceBillAdjustment.source_bill_id).outerjoin(dst, dst.id == ServiceBillAdjustment.target_bill_id)
+                      .join(Customer, Customer.id == src.customer_id)
+                      .where(ServiceBillAdjustment.created_at >= start, ServiceBillAdjustment.created_at < end)
+                      .order_by(ServiceBillAdjustment.created_at.desc())).all()
+    names = user_names(db, [a.created_by for a, *_ in rows])
+    return [{"at": a.created_at, "kind": "Carry-over" if a.kind == "CARRY_OVER" else "Refund", "from_bill": s, "to_bill": d or "", "customer": c,
+             "mode": PAY_LABEL[a.payment_mode] if a.payment_mode else "No money moved", "amount": a.amount, "by": names.get(a.created_by),
+             "reason": a.reason} for a, s, d, c in rows]
 
 
 def service_profit(db, f):
@@ -379,7 +427,7 @@ REPORTS = {r.slug: r for r in [
             ("added_by", "Added by", T), ("amount", "Amount", M)], expense_report, ("expense_category_id", "payment_mode")),
     Report("service-income", "Service income", "Finance", "Paid, non-cancelled service bills in the period",
            [("bill", "Bill", T), ("paid_on", "Paid on", DT), ("customer", "Customer", T), ("job", "Job", T), ("mode", "Mode", T),
-            ("paid_by", "Received by", T), ("amount", "Amount", M)], service_income, ("payment_mode", "staff_id")),
+            ("paid_by", "Received by", T), ("carried_over", "Carried over", M), ("amount", "Amount", M)], service_income, ("payment_mode", "staff_id")),
     Report("daily-cash", "Daily cash", "Finance", "Fees + paid services - expenses per day",
            [("date", "Date", D), ("fees", "Fees", M), ("services", "Services", M), ("expenses", "Expenses", M), ("net", "Net", M)], daily_cash),
     Report("monthly-income", "Monthly income", "Finance", "Fee and service income by month",
@@ -416,7 +464,12 @@ REPORTS = {r.slug: r for r in [
            [("mode", "Mode", T), ("bills", "Bills", I), ("amount", "Amount", M)], service_payment),
     Report("cancelled-bills", "Cancelled service bills", "Services", "Cancelled bills with reasons",
            [("bill", "Bill", T), ("customer", "Customer", T), ("job", "Job", T), ("reason", "Reason", T), ("was_paid", "Was paid", T),
-            ("amount", "Amount", M), ("cancelled_by", "Cancelled by", T), ("cancelled_at", "Cancelled at", DT)], cancelled_bills),
+            ("amount", "Amount", M), ("paid", "Paid", M), ("carried_over", "Carried over", M), ("refunded", "Refunded", M),
+            ("credit_left", "Credit left", M), ("cancelled_by", "Cancelled by", T), ("cancelled_at", "Cancelled at", DT)], cancelled_bills),
+    Report("service-adjustments", "Carry-overs & refunds", "Services", "Admin carry-overs of cancelled-bill payments and actual refunds",
+           [("at", "When", DT), ("kind", "Type", T), ("from_bill", "From bill", T), ("to_bill", "To bill", T), ("customer", "Customer", T),
+            ("mode", "Refund mode", T), ("amount", "Amount", M), ("by", "By", T), ("reason", "Reason", T)], service_adjustments,
+           perm="service_bill.cancel"),  # Admin-only permission: the adjustment history is the Admin's
     Report("service-profit", "Service profit", "Services", "Revenue less service cost (cost rule pending)",
            [("month", "Month", T), ("revenue", "Revenue", M), ("cost", "Cost", N), ("profit", "Profit", N), ("calculation_status", "Status", T)],
            service_profit, monthly=True, note="Service cost rule is pending (C-46); cost and profit are not calculated."),
