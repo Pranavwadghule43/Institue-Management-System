@@ -1,5 +1,7 @@
 -- ============================================================================================================
--- 25 Nov 2026 — Aadhaar removal, TASK A4: DESTRUCTIVE. *** DO NOT RUN WITHOUT WRITTEN APPROVAL. ***
+-- 25 Nov 2026 — Aadhaar removal, TASK A4: DESTRUCTIVE. *** RUN ONLY THROUGH THE CHANGE PROCEDURE BELOW. ***
+-- Client decision: Updaate Computers has already approved the removal of Aadhaar collection and storage from IMS, as confirmed
+-- by the project owner. No additional client authorization is required for this approved scope.
 -- ============================================================================================================
 -- What it does (one transaction, all or nothing):
 --   1. records the counts it is about to delete;
@@ -8,8 +10,8 @@
 --   4. drops the guard triggers that watch the Aadhaar columns, THEN the three columns on both tables (and their indexes);
 --   5. writes one audit entry with the counts (no values).
 --
--- BEFORE running — every box must be ticked and the approval kept with the change record:
---   [ ] Updaate Computers (Data Fiduciary) has approved deletion in writing (who, date).
+-- BEFORE running — every box must be ticked and kept with the internal change record:
+--   [ ] An internal change reference exists for this run (who runs it, when). No new client approval is needed.
 --   [ ] No legal hold or legal retention duty applies to these values (see docs/DPDP_AADHAAR_REMOVAL.md, "Retention").
 --   [ ] 2026-11-25_aadhaar_inventory_READ_ONLY.sql was run and its result saved (the "before" counts).
 --   [ ] A fresh encrypted backup exists (scripts/backup_db.py backup) and was verified (scripts/backup_db.py verify).
@@ -19,9 +21,10 @@
 --       the columns; its document and file-name triggers stay). Running it again afterwards is safe: it creates no trigger
 --       on a table without Aadhaar columns.
 --
--- APPROVAL GATE (Gate 2): this file refuses to run — and changes nothing — unless the SAME session first sets the written
--- approval's reference, so "apply every file in sql/" can never delete data by accident:
---     SET ims.aadhaar_deletion_approval = '<reference of the written approval, at least 8 characters>';
+-- EXECUTION GATE (Gate 2): this file refuses to run — and changes nothing — unless the SAME session first sets the internal
+-- change reference (explicit authorization to run destructive SQL, kept in the audit entry), so "apply every file in sql/"
+-- can never delete data by accident:
+--     SET ims.aadhaar_deletion_approval = '<internal change reference, at least 8 characters>';
 --
 -- AFTER running:
 --   * Run scripts/aadhaar_documents.py delete --confirm to remove the document files from FILE_STORAGE_ROOT.
@@ -37,7 +40,7 @@ BEGIN;
 DO $approval$
 BEGIN
   IF length(btrim(coalesce(current_setting('ims.aadhaar_deletion_approval', true), ''))) < 8 THEN
-    RAISE EXCEPTION 'IMS_AADHAAR_DELETION_NOT_APPROVED: set ims.aadhaar_deletion_approval to the written approval reference first'
+    RAISE EXCEPTION 'IMS_AADHAAR_DELETION_NOT_APPROVED: set ims.aadhaar_deletion_approval to the internal change reference first'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 END $approval$;

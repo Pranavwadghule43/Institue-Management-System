@@ -746,7 +746,7 @@ def test_links_to_live_storage_are_refused(fake_backup, no_connection, settings,
     else:
         link.symlink_to(settings)
     for bad in (link, link / "new"):
-        refused("live documents folder", fake_backup, f"postgresql://postgres@127.0.0.1:5432/{OK_DB}", bad, OK_DB)
+        refused("live documents folder|link, junction or other redirect", fake_backup, f"postgresql://postgres@127.0.0.1:5432/{OK_DB}", bad, OK_DB)
 
 
 def test_storage_named_in_an_env_file_is_protected(monkeypatch, tmp_path, settings):
@@ -850,3 +850,130 @@ def test_retention_refuses_while_the_newest_backups_are_damaged(many, capsys):
 def test_new_key_is_a_valid_key(capsys):
     B.main(["new-key"])
     assert len(base64.urlsafe_b64decode(capsys.readouterr().out.strip())) == 32
+
+
+# ----------------------------------------------------------------- project folder only (Gate 2 follow-up)
+
+
+ROOT = B.project_root()
+
+
+def link_to(link, target):
+    if WINDOWS:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    return link
+
+
+def test_the_project_root_is_ims_and_not_the_worktree_or_another_project():
+    assert (ROOT / "backend" / "app" / "main.py").is_file() and ROOT.name == "ims-ui" and (ROOT / "_local").is_dir()
+    assert B.LOCAL_DIR == ROOT / "_local" and "worktrees" not in ROOT.parts
+    assert not B._is_ims(ROOT.parent) and not B._is_ims(ROOT / "_local")
+
+
+def test_default_backup_and_prune_folder(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(B, "backup", lambda out, with_documents=True: seen.setdefault("backup", out))
+    monkeypatch.setattr(B, "prune", lambda out, keep, age, approve: seen.setdefault("prune", out))
+    B.main(["backup"])
+    B.main(["prune"])
+    assert seen == {"backup": ROOT / "_local" / "backups", "prune": ROOT / "_local" / "backups"}
+    assert B.project_output(seen["backup"], "--out") == B._resolved(ROOT / "_local" / "backups")
+
+
+def test_nested_folders_inside_ims_are_accepted(tmp_path):
+    for ok_path in (ROOT / "_local" / "backups", ROOT / "_local" / "backups" / "2026" / "nov", tmp_path / "a" / "b", ROOT / "_local" / "exports" / "x"):
+        assert B.project_output(ok_path, "--out") == B._resolved(ok_path)
+
+
+def outside_paths(tmp_path):
+    home = Path.home()
+    yield from [ROOT, ROOT.parent, ROOT.parent / "ALC Growth Portal" / "backups", ROOT.parent / "ims-ui-old" / "backups", ROOT.parent / "ims-ui2",
+                Path(str(ROOT) + "-copy") / "b", ROOT / ".git" / "x", ROOT / "backend" / "app" / "x", ROOT / "frontend" / "src" / "x",
+                home / "Desktop" / "ims", home / "Downloads" / "ims", Path(tempfile.gettempdir()).parent / "x" if False else Path(os.environ.get("LOCALAPPDATA", str(home))) / "Temp" / "ims",
+                ROOT / "_local" / ".." / ".." / "x", tmp_path / ".." / "x", Path("..") / "x"]
+    if WINDOWS:
+        yield from [Path(r"C:\Windows\Temp\ims"), Path(r"C:\ims-backups"), Path(r"\\localhost\D$\ims"), Path("\\\\?\\" + str(ROOT / "_local" / "backups")),
+                    Path(str(ROOT).upper().replace("IMS-UI", "IMS-UI2")) / "x"]
+    else:
+        yield from [Path("/tmp/ims"), Path("/var/tmp/ims")]
+
+
+def test_outside_the_project_is_refused_for_backup_and_prune(tmp_path):
+    for bad in outside_paths(tmp_path):
+        with pytest.raises(SystemExit, match="--out"):
+            B.project_output(bad, "--out")
+        with pytest.raises(SystemExit, match="--out"):
+            B.backup(bad)
+        with pytest.raises(SystemExit, match="--out"):
+            B.prune(bad, 30, 35, None)
+        assert not bad.exists() or bad in (ROOT, ROOT.parent) or bad.is_relative_to(ROOT / ".git") is False
+
+
+def test_nothing_is_created_for_a_refused_folder(tmp_path):
+    sibling = ROOT.parent / "zz-gate2-never-created" / "backups"
+    with pytest.raises(SystemExit):
+        B.backup(sibling)
+    assert not sibling.parent.exists()
+
+
+@pytest.mark.parametrize("where", ["inside the project", "outside the project", "sibling project"])
+def test_links_and_junctions_are_refused(tmp_path, where):
+    target = {"inside the project": tmp_path / "real", "outside the project": Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "Temp",
+              "sibling project": ROOT.parent}[where]
+    if where == "inside the project":
+        target.mkdir()
+    link = link_to(tmp_path / "link", target)
+    try:
+        for bad in (link, link / "backups", link / "a" / "b"):
+            with pytest.raises(SystemExit, match="redirect"):
+                B.project_output(bad, "--out")
+            with pytest.raises(SystemExit, match="redirect"):
+                B.prune(bad, 30, 35, None)
+        assert not (target / "backups").exists() or where != "inside the project"
+    finally:
+        os.rmdir(link) if WINDOWS else link.unlink()  # removes only the link, never its target
+
+
+def test_valid_restore_folder_and_refused_ones(fake_backup, no_connection, tmp_path):
+    assert B.check_files_target(tmp_path / "restore" / "files") == B._resolved(tmp_path / "restore" / "files")
+    link = link_to(tmp_path / "jlink", tmp_path)
+    try:
+        for bad in (tmp_path / "a" / ".." / "b", link / "files", ROOT.parent / "ims-ui2" / "_local" / "tmp" / "x", ROOT / "_local" / "backups" / "x"):
+            refused("Restore refused", fake_backup, f"postgresql://postgres@127.0.0.1:5432/{OK_DB}", bad, OK_DB)
+    finally:
+        os.rmdir(link) if WINDOWS else link.unlink()
+
+
+def test_backup_into_a_nested_folder_stays_encrypted_and_inside(data, tmp_path, monkeypatch):
+    written = []
+    real_open, real_os_open = open, os.open
+
+    def spy_open(path, mode="r", *a, **k):
+        if any(x in mode for x in "wxa+"):
+            written.append(Path(os.path.realpath(path)))
+        return real_open(path, mode, *a, **k)
+
+    def spy_os_open(path, flags, *a, **k):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            written.append(Path(os.path.realpath(path)))
+        return real_os_open(path, flags, *a, **k)
+    monkeypatch.setattr("builtins.open", spy_open)
+    monkeypatch.setattr(os, "open", spy_os_open)
+    out = tmp_path / "nested" / "deeper" / "backups"
+    f = B.backup(out)
+    B.verify(f)
+    written = [w for w in written if os.path.normcase(str(w)).rstrip("\/") not in (os.path.normcase(os.path.realpath(os.devnull)), "\\.\nul")]
+    assert written and all(B._resolved(ROOT) in w.parents for w in written), written
+    raw = f.read_bytes()
+    assert raw.startswith(B.MAGIC) and b"PostgreSQL database dump" not in raw and b"COPY public." not in raw
+    before = f.read_bytes()
+    with pytest.raises(SystemExit, match="--out"):
+        B.backup(out / ".." / "deeper")
+    assert f.read_bytes() == before and [p.name for p in out.iterdir()] == [f.name]
+
+
+def test_prune_in_a_valid_folder_still_needs_the_reviewed_code(many, capsys):
+    assert B.prune(many, 8, 35, None) == [] and len(list(many.glob("ims-backup-2026*.imsbak"))) == 12
+    assert "--approve" in capsys.readouterr().out

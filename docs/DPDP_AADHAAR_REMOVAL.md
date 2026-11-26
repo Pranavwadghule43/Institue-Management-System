@@ -7,6 +7,8 @@ Tested on synthetic data only. No real Aadhaar number appears in this file, the 
 
 IMS no longer collects, stores, shows, searches or reveals Aadhaar numbers or Aadhaar card copies.
 
+**Client decision:** Updaate Computers has already approved the removal of Aadhaar collection and storage from IMS, as confirmed by the project owner. No additional client authorization is required for this approved scope.
+
 - IMS has no business need for Aadhaar. Admission, enquiries, fees and service jobs work with name, guardian name, date
   of birth, mobile and address.
 - DPDP Act 2023 s.6(1) / s.8(7) and the data-minimisation principle say: collect only what the purpose needs, and erase it when the purpose is served.
@@ -30,27 +32,28 @@ IMS no longer collects, stores, shows, searches or reveals Aadhaar numbers or Aa
 
 ## 3. Database and files: order of work
 
-| Step | File | Kind | Who approves |
+| Step | File | Kind | Who runs / authorizes |
 |---|---|---|---|
 | 1 | `backend/sql/2026-11-25_aadhaar_inventory_READ_ONLY.sql` | Read only. Counts columns, values, documents and audit entries. Prints no values. | Pranav runs it on the shared DB (Dhruvank has no Supabase access). Save the output. |
 | 2 | Deploy the app from this branch | Code | Pranav / Devanshu review the PR |
 | 3 | `backend/sql/2026-11-25_aadhaar_block_new_values.sql` | Schema only: triggers that refuse NEW Aadhaar values, Aadhaar documents and renames to Aadhaar. Clearing an old value is still allowed. Idempotent, and safe before or after step 7: it never creates a trigger on a table without Aadhaar columns (Gate 2). | Pranav (shared-DB change) |
 | 4 | `python scripts/aadhaar_documents.py --env-file <env> inventory` | Read only. Lists Aadhaar documents by id, job, date and size, never by file name. | Whoever runs the server |
 | 5 | Backup: `scripts/backup_db.py backup`, then `verify` | Creates an encrypted backup | Pranav |
-| 6 | **Written approval** from Updaate Computers to delete stored Aadhaar data | Business / legal | Client (Data Fiduciary) |
-| 7 | `backend/sql/2026-11-25_aadhaar_DELETE_requires_approval.sql` | **Destructive.** Refuses to run unless the session first sets `ims.aadhaar_deletion_approval` to the approval's reference (Gate 2). Clears values, drops the guard triggers, then the 6 columns, marks Aadhaar document rows deleted, and writes an audit entry with counts only. Idempotent. | Only after step 6 |
-| 8 | `python scripts/aadhaar_documents.py ... delete` (dry run), then `delete --confirm` | **Destructive.** Removes the files from `FILE_STORAGE_ROOT`. | Only after step 6 |
+| 6 | Internal change record for the deletion: change reference, the step 1 output, the verified step 5 backup, and who runs steps 7 and 8 and when. Client approval is already given (section 1); this step asks for none. | Change control | Project owner |
+| 7 | `backend/sql/2026-11-25_aadhaar_DELETE_requires_approval.sql` | **Destructive.** Refuses to run unless the session first sets `ims.aadhaar_deletion_approval` to the step 6 internal change reference (Gate 2): the explicit authorization to execute this destructive SQL, recorded in the audit entry. Clears values, drops the guard triggers, then the 6 columns, marks Aadhaar document rows deleted, and writes an audit entry with counts only. Idempotent. | Project owner, after step 6 |
+| 8 | `python scripts/aadhaar_documents.py ... delete` (dry run), then `delete --confirm` | **Destructive.** Removes the files from `FILE_STORAGE_ROOT`. | Project owner, after step 7 |
 | 9 | Re-run step 1 | Read only. It must show no Aadhaar columns, values or visible documents. | Pranav |
 | 10 | Off-database copies (see section 5) | Manual | Client |
 | 11 | Destroy the pre-deletion backup after the agreed rollback window (suggested 30 days) | Manual | Client |
 
-Steps 1 to 5 can go ahead now. Steps 7, 8, 10 and 11 wait for step 6.
+Steps 1 to 5 can go ahead now. Steps 7 and 8 need only the technical safeguards: steps 1, 5 and 6 done, run by the project owner.
+No further client approval is needed for steps 7 to 11. Gate 2 executes none of the destructive steps.
 
 ## 4. Retention: is there a reason to keep the old Aadhaar values?
 
 None was found. No GST, income-tax or education rule requires a private computer institute to keep Aadhaar numbers.
 Fee receipts and service bills (the records GST and income tax care about) do not contain Aadhaar and are kept.
-Before step 7 the client confirms that no dispute, police request or other legal hold covers these records. If one
+Before step 7 the project owner notes in the step 6 change record that no known dispute, police request or other legal hold covers these records (an internal check, not a new client approval). If one
 does, delete everything except the records under hold, and delete those once the hold ends.
 
 ## 5. Places outside the database to check (client / staff)
@@ -82,7 +85,7 @@ does, delete everything except the records under hold, and delete those once the
 Automated (`pytest`): `test_aadhaar_is_no_longer_collected_anywhere`, `test_d3_03_no_aadhaar_stored_shown_or_revealed`,
 the upload refusal and Udyog exception in `test_services.py`, and `test_old_aadhaar_key_name_still_works_for_documents`.
 Result on 25 Nov 2026: 150 passed, 1 skipped, 5 xfailed (known, unrelated). Gate 2 adds `test_gate2_database.py`: every order and
-repetition of steps 3 and 7, a stale trigger of the first version, partly dropped columns, and refusal without approval.
+repetition of steps 3 and 7, a stale trigger of the first version, partly dropped columns, and refusal without the internal change reference.
 
 Manual (browser, synthetic data):
 1. New Enquiry, Admission and Edit Student show no Aadhaar field. Each form saves.

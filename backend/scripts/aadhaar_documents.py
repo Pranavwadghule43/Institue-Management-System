@@ -1,16 +1,17 @@
 """Aadhaar document inventory and approved deletion (25 Nov 2026, TASK A5).
 
 IMS no longer accepts Aadhaar documents. This script finds the ones uploaded before that, without opening them, and
-(only with --confirm, after written approval) removes the files from FILE_STORAGE_ROOT and marks the rows deleted.
+(only with --confirm, as the approved removal) removes the files from FILE_STORAGE_ROOT and marks the rows deleted.
 
 Usage (from the backend folder, with the venv's python and the API's env file):
-    .venv\\Scripts\\python scripts\\aadhaar_documents.py --env-file C:\\Projects\\ims-local\\local.env inventory
+    .venv\\Scripts\\python scripts\\aadhaar_documents.py --env-file .env inventory
     .venv\\Scripts\\python scripts\\aadhaar_documents.py --env-file <file> delete            # dry run: lists what would go
-    .venv\\Scripts\\python scripts\\aadhaar_documents.py --env-file <file> delete --confirm  # really deletes (needs approval)
+    .venv\\Scripts\\python scripts\\aadhaar_documents.py --env-file <file> delete --confirm  # really deletes
 
 What is printed: document id, job code, upload date, size, whether the file exists — never the file name (it may hold a
 person's name) and never the contents. Documents already deleted in the app are included: the app keeps their files.
-Before `delete --confirm`: take and verify an encrypted backup (scripts/backup_db.py) and get written approval; see
+Before `delete --confirm`: take and verify an encrypted backup (scripts/backup_db.py) and record the internal change
+reference (client approval is already given); see
 docs/DPDP_AADHAAR_REMOVAL.md. Overwriting before unlinking is best effort only (SSDs and backups keep copies), which is
 why files uploaded after 23 Nov are also encrypted with DATA_ENC_KEY.
 """
@@ -74,7 +75,7 @@ def main(argv: list[str]) -> int:
         if a.cmd == "inventory":
             return 0
         if not a.confirm:
-            print("\nDry run: nothing deleted. Add --confirm after written approval and a verified backup.")
+            print("\nDry run: nothing deleted. Add --confirm after a verified backup, under the recorded change reference.")
             return 0
         removed = 0
         for doc, f, job in found:

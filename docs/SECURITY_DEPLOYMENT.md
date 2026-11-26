@@ -36,7 +36,8 @@ Run in the Supabase SQL editor, in this order. Each file says what it changes; n
    `?sslmode=verify-full&sslrootcert=<path to the Supabase CA certificate>` (download it from Project Settings → Database).
 9. Dashboard → Database → Backups: confirm daily backups are on (point-in-time recovery if the plan has it).
 
-On a laptop database steps 2 and 3 are needed, e.g. `python C:\Projects\ims-local\apply_sql.py backend\sql\2026-11-23_security_patches.sql`.
+On a laptop database steps 2 and 3 are needed: apply `backend\sql\2026-11-23_security_patches.sql` and
+`backend\sql\2026-11-25_security_rate_limits.sql` to that laptop database with the usual SQL tool.
 `2026-11-23_laptop_only_drop_two_step_columns.sql` removes the three columns the first (two-step) version added on laptops;
 never send it to Supabase, where those columns never existed.
 
@@ -86,6 +87,9 @@ kept off Supabase, and includes the documents folder.
 1. Once: `python scripts\backup_db.py new-key` → save the key in a password manager (not next to the backups).
 2. Each night (Windows Task Scheduler, or cron on the server): set `BACKUP_ENC_KEY` and `BACKUP_DATABASE_URL`, then
    `python scripts\backup_db.py --env-file <api env file> backup`. Default folder: `<ims-ui>\_local\backups` (git-ignored).
+   Every folder the script writes to or removes from must be inside the IMS project folder: `--out` for `backup` and `prune`,
+   `--files-to` for `restore` (inside `_local\tmp`). Refused: other projects, Temp, Desktop, Downloads, `..`, network paths,
+   links and junctions. To keep a copy elsewhere (off-site), copy the finished encrypted file by hand.
    `BACKUP_DATABASE_URL` must be a role that sees every row (the table owner, `postgres` on Supabase). `ims_api` is refused:
    row level security could hide rows and the backup would be silently incomplete.
 3. Every backup is read back and verified before it gets its name, the name is unique, and no backup is ever overwritten or

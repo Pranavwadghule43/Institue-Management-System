@@ -5,7 +5,7 @@ One backup = one encrypted file holding the dump of the IMS tables (schema "publ
 
 Usage (Windows PowerShell, from the backend folder, with the venv's python):
     .venv\\Scripts\\python scripts\\backup_db.py new-key             # once: prints a backup key; keep it in a password manager
-    .venv\\Scripts\\python scripts\\backup_db.py backup              # into <ims-ui>\\_local\\backups (or --out <folder>)
+    .venv\\Scripts\\python scripts\\backup_db.py backup              # into <ims-ui>\\_local\\backups (or --out <folder inside ims-ui>)
     .venv\\Scripts\\python scripts\\backup_db.py verify  <file.imsbak>
     .venv\\Scripts\\python scripts\\backup_db.py prepare-restore --admin-url postgresql://postgres@127.0.0.1:5433/postgres --name ims_restore_test_nov
     .venv\\Scripts\\python scripts\\backup_db.py restore <file.imsbak> --to-url postgresql://postgres@127.0.0.1:5433/ims_restore_test_nov
@@ -68,10 +68,20 @@ LOOPBACK = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "::1": "::1"}
 HOSTED_ROLES = ("supabase_admin", "supabase_auth_admin", "supabase_storage_admin", "pgbouncer", "rds_superuser", "cloudsqlsuperuser", "azure_pg_admin")
 
 
+def _is_ims(folder: Path) -> bool:
+    """The IMS API's own package file is there (true on every IMS branch, whichever one that folder has checked out)."""
+    pyproject = folder / "backend" / "pyproject.toml"
+    return (folder / "backend" / "app" / "main.py").is_file() and pyproject.is_file() and         'name = "ims-api"' in pyproject.read_text(encoding="utf-8", errors="replace")
+
+
 def project_root() -> Path:
-    """The ims-ui folder, also when this checkout is a worktree under ims-ui/_local/worktrees."""
+    """The ims-ui folder, also when this checkout is a worktree under ims-ui/_local/worktrees. Only a folder that holds the
+    IMS backend counts, so another project's folder is never taken for it."""
     here = Path(__file__).resolve()
-    return next((p.parent for p in here.parents if p.name == "_local"), here.parents[2])
+    root = next((p.parent for p in here.parents if p.name == "_local"), here.parents[2])
+    if not _is_ims(root):
+        sys.exit(f"Can't find the IMS project folder (looked at {root}).")
+    return root
 
 
 LOCAL_DIR = project_root() / "_local"  # git-ignored; the only place this script writes by default
@@ -459,6 +469,37 @@ def _overlaps(a: Path, b: Path) -> bool:
     return a == b or a in b.parents or b in a.parents
 
 
+def _user_folders() -> list[Path]:
+    """Never a place for project files: the Windows temporary folders, Desktop and Downloads (also when redirected)."""
+    out = [Path(v) / "Temp" for v in (os.environ.get("LOCALAPPDATA"), os.environ.get("SystemRoot"), os.environ.get("windir")) if v]
+    out += [Path(r"C:\Windows\Temp")] if os.name == "nt" else [Path("/tmp"), Path("/var/tmp")]
+    for name in ("Desktop", "Downloads"):
+        out += [Path.home() / name, Path(os.environ.get("USERPROFILE", Path.home())) / name, Path(os.environ.get("OneDrive", "~")) / name]
+    return out
+
+
+def project_output(path: Path, option: str) -> Path:
+    """A folder this script may create files in or remove files from: inside the IMS project folder, reached directly.
+    Refused: anything outside it (other projects, Temp, Desktop, Downloads), "..", network and device paths, and any
+    symbolic link, junction, substituted drive or short (8.3) name on the way, since those can point somewhere else."""
+    raw = str(path)
+    if raw.replace("/", "\\").startswith("\\\\"):
+        sys.exit(f"{option}: network and device paths are not allowed.")
+    if ".." in Path(raw).parts:
+        sys.exit(f"{option}: '..' is not allowed; give the folder itself.")
+    direct, real = Path(os.path.abspath(raw)), _resolved(raw)
+    if os.path.normcase(direct) != os.path.normcase(real):
+        sys.exit(f"{option}: the path goes through a link, junction or other redirect ({direct} is really {real}).")
+    root = _resolved(project_root())
+    if Path(os.path.normcase(root)) not in Path(os.path.normcase(real)).parents:
+        sys.exit(f"{option}: must be a folder inside the IMS project folder {root}.")
+    if any(Path(os.path.normcase(_resolved(u))) in [Path(os.path.normcase(real)), *Path(os.path.normcase(real)).parents] for u in _user_folders()):
+        sys.exit(f"{option}: Temp, Desktop and Downloads are not allowed.")
+    if _overlaps(real, root / ".git") or _overlaps(real, root / "backend" / "app") or _overlaps(real, root / "frontend" / "src"):
+        sys.exit(f"{option}: not inside the source code or the Git folder.")
+    return real
+
+
 def protected_folders() -> list[Path]:
     """Live document storage: FILE_STORAGE_ROOT here and in any backend/.env of this project, and the default folders."""
     out = []
@@ -517,6 +558,7 @@ def publish(part: Path, target: Path) -> None:
 def backup(out: Path, with_documents: bool = True) -> Path:
     import psycopg  # noqa: PLC0415
 
+    out = project_output(out, "--out")
     backup_key()
     url, password = libpq_url(source_url())
     root = os.environ.get("FILE_STORAGE_ROOT") if with_documents else None
@@ -721,6 +763,10 @@ def check_files_target(files_to: Path) -> Path:
     """Documents only go into a new or empty folder inside ims-ui/_local/tmp, away from any live document storage."""
     if str(files_to).replace("/", "\\").startswith("\\\\"):
         refuse("network and device paths are not allowed for --files-to")
+    if ".." in Path(str(files_to)).parts:
+        refuse("'..' is not allowed in --files-to")
+    if os.path.normcase(os.path.abspath(files_to)) != os.path.normcase(_resolved(files_to)):
+        refuse("--files-to goes through a link, junction or other redirect")
     target, allowed = _resolved(files_to), _resolved(LOCAL_DIR / "tmp")
     if Path(os.path.normcase(allowed)) not in Path(os.path.normcase(target)).parents:
         refuse(f"--files-to must be a folder inside {allowed}")
@@ -878,6 +924,7 @@ def prune(out: Path, keep: int, min_age_days: int, approve: str | None) -> list[
     after the newest three backups have been opened and verified."""
     if keep < MIN_KEEP:
         sys.exit(f"--keep must be at least {MIN_KEEP}.")
+    out = project_output(out, "--out")
     all_files = sorted((f for f in out.glob("ims-backup-*.imsbak") if NAME.fullmatch(f.name) and f.is_file()), key=lambda f: NAME.fullmatch(f.name).group(1))
     oldest_kept = datetime.now(timezone.utc) - timedelta(days=min_age_days)
     made = {f: datetime.strptime(NAME.fullmatch(f.name).group(1), "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc) for f in all_files}
@@ -907,7 +954,7 @@ def prune(out: Path, keep: int, min_age_days: int, approve: str | None) -> list[
 
 def main(argv: list[str]) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--env-file", help="read settings from this file (e.g. C:\\Projects\\ims-local\\local.env)")
+    p.add_argument("--env-file", help="read settings from this file (e.g. the API's backend\\.env)")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("new-key")
     b = sub.add_parser("backup")
