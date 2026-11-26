@@ -58,7 +58,6 @@ def test_student_email_can_be_cleared(admin, student):
 # ----------------------------------------------------------------- QA-02 (High) cancelling a paid bill rewrites past cash
 
 
-@bug("QA-02", "revenue queries count status='Paid' only, so cancelling a paid bill removes cash already collected")
 def test_cancelling_a_paid_bill_keeps_collected_cash_visible(admin, catalog, job):
     b = ok(admin.post("/service-bills", json={"job_code": job["code"], "items": [{"service_id": catalog["pan"]["id"], "quantity": 1}]}), 201)
     ok(admin.post(f"/service-bills/{b['code']}/pay", json={"payment_mode": "Cash"}))
@@ -223,7 +222,6 @@ def test_collect_permission_can_load_fee_summary(student, make_staff):
 # ----------------------------------------------------------------- QA-18 (Low) input validation gaps
 
 
-@bug("QA-18", "add_months_clamped overflows past year 9999 -> 500")
 def test_absurd_first_due_date_is_a_validation_error(raw, admin, course, enquiry):
     from conftest import admission_body
     r = raw.post(f"/api/v1/enquiries/{enquiry['code']}/convert", json=admission_body(course, first_due_date="9999-06-01"),
@@ -231,13 +229,11 @@ def test_absurd_first_due_date_is_a_validation_error(raw, admin, course, enquiry
     assert 400 <= r.status_code < 500
 
 
-@bug("QA-18", "PATCH with null for a NOT NULL column surfaces as 409 CONFLICT instead of a field error")
 def test_clearing_required_customer_field_is_a_field_error(admin, catalog):
     r = admin.patch(f"/customers/{catalog['customer']['code']}", json={"mobile": None})
     assert r.status_code in (400, 422) and r.json()["error"]["field_errors"]
 
 
-@bug("QA-18", "first_due_date may be in the past, creating instantly overdue installments")
 def test_first_due_date_in_the_past_is_rejected(admin, course, enquiry):
     from conftest import admission_body
     r = admin.post(f"/enquiries/{enquiry['code']}/convert", json=admission_body(course, first_due_date=(today() - timedelta(days=400)).isoformat()))

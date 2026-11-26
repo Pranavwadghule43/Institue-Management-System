@@ -56,9 +56,12 @@ def test_daily_cash_reconciles(admin, day):
     assert (d["fees"], d["services"], d["expenses"], d["net"]) == ("1350.00", "450.00", "240.00", "1560.00")
     by = {m["mode"]: m for m in d["by_mode"]}
     assert (by["Cash"]["in"], by["Cash"]["out"], by["Cash"]["net"]) == ("950.00", "240.00", "710.00")
-    assert by["GPay"]["in"] == "850.00" and by["PhonePe"]["in"] == "0.00"
-    assert sum(Decimal(m["net"]) for m in d["by_mode"]) == Decimal(d["net"])
-    assert sum(Decimal(x["amount"]) for x in d["ledger"]) == Decimal(d["net"]) and d["counts"] == {"receipts": 2, "paid_bills": 1, "expenses": 1}
+    # QA-02 (Gate 4): the 60 collected by PhonePe on the bill cancelled later stays in the drawer, not in revenue.
+    assert by["GPay"]["in"] == "850.00" and by["PhonePe"]["in"] == "60.00" and d["collected_on_cancelled_bills"] == "60.00"
+    drawer = Decimal(d["net"]) + Decimal(d["collected_on_cancelled_bills"])
+    assert sum(Decimal(m["net"]) for m in d["by_mode"]) == drawer
+    assert sum(Decimal(x["amount"]) for x in d["ledger"]) == drawer
+    assert d["counts"] == {"receipts": 2, "paid_bills": 1, "expenses": 1, "cancelled_after_payment": 1}
 
 
 def test_pnl_dashboard_and_reports_agree(admin, day):

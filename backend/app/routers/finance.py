@@ -25,9 +25,17 @@ def daily_cash(date_: date | None = Query(None, alias="date"), db: Session = Dep
     bills = db.execute(select(ServiceBill, Customer.full_name, ServicePayment.payment_mode).join(Customer, Customer.id == ServiceBill.customer_id)
                        .join(ServicePayment, ServicePayment.bill_id == ServiceBill.id)
                        .where(ServiceBill.status == "Paid", ServiceBill.paid_at >= start, ServiceBill.paid_at < end)).all()
+    # QA-02 (Gate 4): money collected on a bill that was cancelled later is still a cash fact of the day it was received.
+    # It stays in that day's transactions and payment-mode totals (the drawer), labelled, and stays OUT of revenue
+    # (services / net), as approved. No refund is assumed: how a refund or carry-over is recorded is an open owner decision.
+    held = db.execute(select(ServiceBill, Customer.full_name, ServicePayment).join(Customer, Customer.id == ServiceBill.customer_id)
+                      .join(ServicePayment, ServicePayment.bill_id == ServiceBill.id)
+                      .where(ServiceBill.status == "Cancelled", ServicePayment.paid_at >= start, ServicePayment.paid_at < end)).all()
     exps = db.execute(select(Expense, ExpenseCategory.name).join(ExpenseCategory).where(Expense.deleted_at.is_(None), Expense.expense_date == d)).all()
     ledger = ([{"at": p.received_at, "kind": "Student fee", "ref": rc, "party": name, "mode": p.payment_mode, "amount": p.amount} for p, name, rc in pays]
               + [{"at": b.paid_at, "kind": "Service bill", "ref": b.bill_code, "party": name, "mode": mode, "amount": b.grand_total} for b, name, mode in bills]
+              + [{"at": sp.paid_at, "kind": "Service bill (cancelled later)", "ref": b.bill_code, "party": name, "mode": sp.payment_mode,
+                  "amount": sp.amount} for b, name, sp in held]
               + [{"at": e.created_at, "kind": "Expense", "ref": e.expense_code, "party": f"{cat} - {e.description}", "mode": e.payment_mode, "amount": -e.amount} for e, cat in exps])
     ledger.sort(key=lambda x: x["at"], reverse=True)
     by_mode = []
@@ -37,7 +45,8 @@ def daily_cash(date_: date | None = Query(None, alias="date"), db: Session = Dep
         by_mode.append({"mode": m, "label": PAY_LABEL[m], "in": money(i), "out": money(o), "net": money(i - o)})
     t = totals(db, d, d)
     return {"date": d, "fees": money(t["fees"]), "services": money(t["services"]), "expenses": money(t["expenses"]), "net": money(t["net"]),
-            "counts": {"receipts": len(pays), "paid_bills": len(bills), "expenses": len(exps)},
+            "counts": {"receipts": len(pays), "paid_bills": len(bills), "expenses": len(exps), "cancelled_after_payment": len(held)},
+            "collected_on_cancelled_bills": money(sum((sp.amount for _, _, sp in held), ZERO)),
             "ledger": [x | {"amount": money(x["amount"])} for x in ledger], "by_mode": by_mode}
 
 

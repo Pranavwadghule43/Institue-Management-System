@@ -1,0 +1,7 @@
+# cPanel Passenger adapter (Gate 4). Install on the server after requirements.lock:
+#   pip install --only-binary=:all: --require-hashes -r requirements.lock
+#   pip install --only-binary=:all: --require-hashes --no-deps -r requirements-passenger.lock
+# a2wsgi has no dependencies. Wheel hash checked 26 Nov 2026 (pip download, py3-none-any).
+a2wsgi==1.10.10 \
+    --hash=sha256:d2b21379479718539dc15fce53b876251a0efe7615352dfe49f6ad1bc507848d \
+    --hash=sha256:a5bcffb52081ba39df0d5e9a884fc6f819d92e3a42389343ba77cbf809fe1f45

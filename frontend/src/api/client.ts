@@ -1,7 +1,9 @@
 /* REST client for the FastAPI backend. All data comes from the server; nothing is computed or stored locally. */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-export const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000/api/v1';
+// The local default exists only in the dev server; a build must set VITE_API_URL (vite.config.ts checks it), so no
+// localhost address is left in a production bundle.
+export const API_URL: string = import.meta.env.DEV ? (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000/api/v1') : import.meta.env.VITE_API_URL;
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public fields: Record<string, string> = {}, public retryAfter = 0) {

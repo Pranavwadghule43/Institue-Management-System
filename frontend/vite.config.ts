@@ -48,9 +48,19 @@ function cspMeta(apiUrl: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+/* Gate 4: a build must name its API explicitly (frontend/.env.production for the release), and the address must end
+   with the backend prefix /api/v1 exactly once, so a build can never silently call localhost or a doubled path. */
+export function checkApiUrl(apiUrl: string | undefined): string {
+  if (!apiUrl) throw new Error('VITE_API_URL is not set for this build (see frontend/.env.production).');
+  const u = new URL(apiUrl);
+  if (u.pathname.replace(/\/+$/, '') !== '/api/v1') throw new Error(`VITE_API_URL must end with /api/v1 exactly once (got ${u.pathname}).`);
+  if (u.search || u.hash || u.username || u.password) throw new Error('VITE_API_URL must be a plain address.');
+  return apiUrl.replace(/\/+$/, '');
+}
+
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, root, 'VITE_');
-  const apiUrl = env.VITE_API_URL || 'http://127.0.0.1:8000/api/v1';
+  const apiUrl = command === 'build' ? checkApiUrl(env.VITE_API_URL) : env.VITE_API_URL || 'http://127.0.0.1:8000/api/v1';
   return {
     root,
     plugins: [react(), cspMeta(apiUrl)],

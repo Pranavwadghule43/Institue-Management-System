@@ -29,19 +29,21 @@ export function evenPlan(count: number, firstDue: string, balance: number): Plan
 
 /**
  * Work out the amounts that were not typed by hand so the plan adds up to the balance.
- * `edited` is the row just typed in: the rows after it take up the difference; if none of them is free,
- * the free rows before it do. Without `edited`, every free row shares what is left.
+ * Prefer the free rows after the edited row when they can cover the change. Otherwise use every free row.
  * Returns the same array when nothing needs to change (already adds up, or no free row).
  */
 export function rebalance(rows: PlanRow[], balance: number, edited?: number): PlanRow[] {
   const free = rows.map((r, i) => (!r.fixed && i !== edited ? i : -1)).filter((i) => i >= 0);
-  let targets = edited == null ? free : free.filter((i) => i > edited);
-  if (targets.length === 0 && edited != null) targets = free.filter((i) => i < edited);
-  if (targets.length === 0) return rows;
-  const total = rows.reduce((t, r) => t + toPaise(r.amount), 0);
-  if (total === toPaise(balance) && rows.every((r) => r.amount !== '' && Number(r.amount) > 0)) return rows;
-  const kept = rows.reduce((t, r, i) => (targets.includes(i) ? t : t + toPaise(r.amount)), 0);
-  const rest = toPaise(balance) - kept;
+  if (!free.length) return rows;
+  const amounts = rows.map((r) => toPaise(r.amount));
+  const difference = toPaise(balance) - amounts.reduce((sum, amount) => sum + amount, 0);
+  if (difference === 0 && amounts.every((amount) => amount > 0)) return rows;
+  const later = edited === undefined ? [] : free.filter((i) => i > edited);
+  const laterBudget = later.reduce((sum, i) => sum + amounts[i], difference);
+  const canKeepEarlier = later.length > 0 && laterBudget >= later.length
+    && free.every((i) => later.includes(i) || amounts[i] > 0);
+  const targets = canKeepEarlier ? later : free;
+  const rest = targets.reduce((sum, i) => sum + amounts[i], difference);
   const shares = rest > 0 ? splitPaise(rest, targets.length) : targets.map(() => 0);
   return rows.map((r, i) => {
     const k = targets.indexOf(i);
@@ -53,16 +55,18 @@ export function rebalance(rows: PlanRow[], balance: number, edited?: number): Pl
 export function planError(rows: PlanRow[], balance: number, minDate: string): string | null {
   if (rows.length < 1 || rows.length > 8) return 'Choose 1 to 8 installments';
   if (rows.some((r) => !r.due)) return 'Every installment needs a date';
+  const balancePaise = toPaise(balance);
   const total = rows.reduce((t, r) => t + toPaise(r.amount), 0);
-  if (total > toPaise(balance)) return `Installments add up to ${money(total / 100)} — more than the ${money(balance)} still to pay. Lower an amount or remove an installment.`;
+  if (total > balancePaise) return `Installments add up to ${money(total / 100)} — more than the ${money(balance)} still to pay. Lower an amount or remove an installment.`;
+  if (balancePaise < rows.length) return 'Choose fewer installments so each can have at least ₹0.01';
   if (rows.some((r) => !r.amount || Number(r.amount) <= 0)) {
-    return total === toPaise(balance)
+    return total === balancePaise
       ? `The other installments already add up to ${money(balance)} — remove the empty installment or lower an amount`
       : 'Every installment needs an amount above ₹0';
   }
   if (rows.some((r) => r.due < minDate)) return `Installment dates can’t be before ${date(minDate)}`;
   if (rows.some((r, i) => i > 0 && r.due < rows[i - 1].due)) return 'Put the installments in date order';
-  if (total !== toPaise(balance)) return `Installments add up to ${money(total / 100)} — they must add up to ${money(balance)}`;
+  if (total !== balancePaise) return `Installments add up to ${money(total / 100)} — they must add up to ${money(balance)}`;
   return null;
 }
 
@@ -87,14 +91,14 @@ export function PlanEditor({ rows, onChange, balance, minDate, error, startNo = 
   };
   const add = () => {
     const last = rows[rows.length - 1];
-    const due = last ? iso(addMonthsClamped(new Date(`${last.due}T00:00:00`), 1)) : minDate;
+    const due = last?.due ? iso(addMonthsClamped(new Date(`${last.due}T00:00:00`), 1)) : minDate;
     const next = [...rows, { due, amount: '' as const }];
     onChange(rebalance(next, balance));
   };
   const remove = (i: number) => onChange(rebalance(rows.filter((_, k) => k !== i), balance));
   return (
     <div className="plan-editor">
-      <p className="plan-editor__hint muted">Type an amount and the installments after it are worked out again, so the plan always adds up to {money(balance)}.</p>
+      <p className="plan-editor__hint muted">Amounts you set stay fixed. The remaining installments adjust to the balance of {money(balance)}.</p>
       <table className="table plan-editor__table">
         <thead><tr><th style={{ width: 44 }}>#</th><th>Due date</th><th>Amount</th><th style={{ width: 44 }} /></tr></thead>
         <tbody>

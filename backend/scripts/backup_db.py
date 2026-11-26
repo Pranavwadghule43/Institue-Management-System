@@ -84,7 +84,43 @@ def project_root() -> Path:
     return root
 
 
-LOCAL_DIR = project_root() / "_local"  # git-ignored; the only place this script writes by default
+def _server_root() -> Path | None:
+    """Gate 4, Linux server only: IMS_DATA_ROOT names the IMS private data folder (e.g. /home/knowit/ims_data). There the
+    code is a release folder, not a project checkout, so backups, restore scratch files and --files-to live under this
+    folder instead (backups/, tmp/). It must be explicitly set, absolute, reached directly (no link), named ims*, outside
+    the temporary folders, owned by this account and closed to everyone else (mode 700). Refused on Windows, where the
+    project-folder rule applies unchanged."""
+    raw = os.environ.get("IMS_DATA_ROOT")
+    if not raw:
+        return None
+    if os.name == "nt":
+        sys.exit("IMS_DATA_ROOT is for the Linux server only; on Windows backups stay inside the IMS project folder.")
+    p = Path(raw)
+    if not p.is_absolute() or ".." in p.parts:
+        sys.exit("IMS_DATA_ROOT must be an absolute path without '..'.")
+    if os.path.abspath(raw) != os.path.realpath(raw):
+        sys.exit("IMS_DATA_ROOT goes through a symbolic link; give the real folder.")
+    if not p.is_dir():
+        sys.exit("IMS_DATA_ROOT is not an existing folder.")
+    real = Path(os.path.realpath(raw))
+    if real.parent == real or not real.name.lower().startswith("ims"):
+        sys.exit("IMS_DATA_ROOT must be the IMS-specific data folder (named ims..., e.g. /home/<user>/ims_data).")
+    if any(real == Path(t) or Path(t) in real.parents for t in ("/tmp", "/var/tmp", "/dev/shm")):
+        sys.exit("IMS_DATA_ROOT must not be inside a temporary folder.")
+    st = real.stat()
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        sys.exit("IMS_DATA_ROOT must belong to this account and be closed to others (chmod 700).")
+    return real
+
+
+SERVER_ROOT = _server_root()
+# git-ignored _local of the checkout, or the server's private data folder: the only places this script writes by default
+LOCAL_DIR = SERVER_ROOT or project_root() / "_local"
+
+
+def _code_root() -> Path:
+    """The folder holding backend/ (a checkout); on the server the release folder's parent."""
+    return Path(__file__).resolve().parents[2] if SERVER_ROOT else project_root()
 
 
 def load_env_file(path: str | None) -> None:
@@ -490,6 +526,12 @@ def project_output(path: Path, option: str) -> Path:
     direct, real = Path(os.path.abspath(raw)), _resolved(raw)
     if os.path.normcase(direct) != os.path.normcase(real):
         sys.exit(f"{option}: the path goes through a link, junction or other redirect ({direct} is really {real}).")
+    if SERVER_ROOT:  # Linux server: only inside the IMS data folder, never in the document storage or the code
+        if SERVER_ROOT not in real.parents:
+            sys.exit(f"{option}: must be a folder inside the IMS data folder {SERVER_ROOT}.")
+        if any(_overlaps(real, p) for p in protected_folders()) or _overlaps(real, Path(__file__).resolve().parents[1]):
+            sys.exit(f"{option}: not inside the document storage or the application code.")
+        return real
     root = _resolved(project_root())
     if Path(os.path.normcase(root)) not in Path(os.path.normcase(real)).parents:
         sys.exit(f"{option}: must be a folder inside the IMS project folder {root}.")
@@ -505,7 +547,8 @@ def protected_folders() -> list[Path]:
     out = []
     if root := os.environ.get("FILE_STORAGE_ROOT"):
         out += [Path(root), Path(root) if Path(root).is_absolute() else Path(__file__).resolve().parents[1] / root]
-    for backend in {Path(__file__).resolve().parents[1], project_root() / "backend", LOCAL_DIR.parent / "backend"}:
+    app_root = [Path(__file__).resolve().parents[3]] if SERVER_ROOT else []  # server: <app root>/.env next to releases/
+    for backend in {Path(__file__).resolve().parents[1], _code_root() / "backend", LOCAL_DIR.parent / "backend", *app_root}:
         out.append(backend / "storage")
         env = backend / ".env"
         if env.is_file():

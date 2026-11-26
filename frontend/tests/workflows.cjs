@@ -57,7 +57,7 @@ test('WhatsApp numbers follow the fee-reminder rules and open the exact chat', (
 });
 
 const { admissionPrice } = loadSource('src/lib/admissionPricing.ts');
-const { evenPlan, planError } = loadSource('src/components/PlanEditor.tsx');
+const { evenPlan, planError, rebalance } = loadSource('src/components/PlanEditor.tsx');
 
 test('admission pricing counts each configured subtype once and falls back to the course', () => {
   const first = { id: 1, fee: '4000.15' };
@@ -74,8 +74,6 @@ test('installment splitting and comparisons retain paise', () => {
   assert.equal(planError(rows, 7250.15, '2026-11-19'), null);
   assert.equal(planError([{ due: '2026-12-01', amount: 0.1 }, { due: '2026-12-02', amount: 0.2 }], 0.3, '2026-11-19'), null);
 });
-
-const { rebalance } = loadSource('src/components/PlanEditor.tsx');
 
 test('20 Nov: typing one installment works out the ones after it', () => {
   // Fee 5000, paid 1000 today → 4000 over 3 installments; first set to 1500 → 1250 + 1250.
@@ -104,4 +102,23 @@ test('20 Nov: typing one installment works out the ones after it', () => {
   // Paise and odd balances keep the exact total.
   const odd = rebalance(evenPlan(3, '2026-12-10', 1000.15).map((r, i) => (i === 0 ? { ...r, amount: 333, fixed: true } : r)), 1000.15, 0);
   assert.equal(odd.reduce((t, r) => t + Math.round(Number(r.amount) * 100), 0), 100015);
+});
+
+test('a larger manual amount can draw from earlier automatic rows', () => {
+  const rows = evenPlan(4, '2026-12-10', 4000);
+  rows[0] = { ...rows[0], amount: 1000, fixed: true };
+  rows[2] = { ...rows[2], amount: 2500, fixed: true };
+  const updated = rebalance(rows, 4000, 2);
+  assert.deepEqual(updated.map(({ amount }) => amount), [1000, 250, 2500, 250]);
+  assert.deepEqual(updated.map(({ due }) => due), rows.map(({ due }) => due));
+  assert.equal(planError(updated, 4000, '2026-11-20'), null);
+});
+
+test('a fully paid admission needs no schedule and very small balances need fewer rows', () => {
+  const due = '2026-12-10';
+  assert.deepEqual(evenPlan(3, due, 0), []);
+  assert.match(planError(evenPlan(3, due, 0.02), 0.02, due), /fewer installments/);
+  const rows = evenPlan(2, due, 0.03);
+  assert.deepEqual(rows.map(({ amount }) => amount), [0.01, 0.02]);
+  assert.equal(planError(rows, 0.03, due), null);
 });

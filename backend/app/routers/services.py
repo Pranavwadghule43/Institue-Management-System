@@ -88,7 +88,11 @@ def get_customer_api(code: str, db: Session = Depends(get_db), _: CurrentUser = 
 @router.patch("/customers/{code}")
 def update_customer(code: str, body: CustomerPatch, db: Session = Depends(get_db), user: CurrentUser = Depends(require("customers.manage"))):
     c = get_customer(db, code)
-    before, after = apply_changes(c, body.model_dump(exclude_unset=True))
+    data = body.model_dump(exclude_unset=True)
+    for k in ("full_name", "mobile"):  # QA-18: clearing a required field is a field error, not a database conflict
+        if k in data and data[k] is None:
+            raise bad("FIELD_REQUIRED", f"{k.replace('_', ' ').capitalize()} is required.", k)
+    before, after = apply_changes(c, data)
     if after:
         audit(db, user.id, "CUSTOMER_UPDATED", "Customer", c.customer_code, f"Customer {c.full_name} updated", before, after)
     db.commit()

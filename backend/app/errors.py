@@ -83,6 +83,9 @@ def integrity_to_app_error(e: IntegrityError) -> AppError:
     for name, (code, message) in CONSTRAINT_ERRORS.items():
         if name in text:
             return conflict(code, message)
+    if getattr(e.orig, "sqlstate", None) == "23502":  # QA-18 safety net: NOT NULL -> field error (no SQL text leaves the API)
+        column = getattr(getattr(e.orig, "diag", None), "column_name", None)
+        return bad("FIELD_REQUIRED", f"{(column or 'this field').replace('_', ' ').capitalize()} is required.", column)
     log.warning("unmapped integrity error: %s", type(e.orig).__name__)
     return conflict("CONFLICT", "The request conflicts with existing data.")
 

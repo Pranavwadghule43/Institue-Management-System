@@ -10,8 +10,10 @@ import { date, iso, longDate, money, n, time, toDate } from '../lib/format';
 /* ------------------------------ Daily cash (UX-019) ------------------------------ */
 
 interface DailyCashData {
-  date: string; fees: string; services: string; expenses: string; net: string; counts: { receipts: number; paid_bills: number; expenses: number };
-  ledger: { at: string; kind: 'Student fee' | 'Service bill' | 'Expense'; ref: string; party: string; mode: PayMode; amount: string }[];
+  date: string; fees: string; services: string; expenses: string; net: string;
+  counts: { receipts: number; paid_bills: number; expenses: number; cancelled_after_payment?: number };
+  collected_on_cancelled_bills?: string;
+  ledger: { at: string; kind: 'Student fee' | 'Service bill' | 'Service bill (cancelled later)' | 'Expense'; ref: string; party: string; mode: PayMode; amount: string }[];
   by_mode: { mode: PayMode; label: string; in: string; out: string; net: string }[];
 }
 
@@ -20,7 +22,7 @@ export function DailyCash() {
   const shift = (k: number) => setD((x) => { const y = new Date(x); y.setDate(y.getDate() + k); return y; });
   const isToday = iso(d) === iso(new Date());
   const { data, error, loading, reload } = useQuery<DailyCashData>('/finance/daily-cash', { date: iso(d) });
-  const link = (kind: string, ref: string) => (kind === 'Student fee' ? `/fees/receipts/${ref}` : kind === 'Service bill' ? `/services/bills/${ref}` : '/expenses');
+  const link = (kind: string, ref: string) => (kind === 'Student fee' ? `/fees/receipts/${ref}` : kind.startsWith('Service bill') ? `/services/bills/${ref}` : '/expenses');
 
   return (
     <>
@@ -50,6 +52,11 @@ export function DailyCash() {
               <div><span>Expenses</span><strong style={{ color: 'var(--danger-700)' }}>{money(data.expenses)}</strong><div className="muted" style={{ fontSize: 12 }}>{data.counts.expenses} entries</div><span className="op">=</span></div>
               <div className="net"><span>Net cash</span><strong>{money(data.net)}</strong><div className="muted" style={{ fontSize: 12 }}>for the day</div></div>
             </div>
+            {n(data.collected_on_cancelled_bills ?? '0') > 0 && (
+              <p className="muted" style={{ margin: '10px 16px 12px', fontSize: 13 }}>
+                <Info style={{ width: 14, height: 14, verticalAlign: -2 }} /> {money(data.collected_on_cancelled_bills ?? '0')} was collected today on {data.counts.cancelled_after_payment} bill(s) cancelled later. It is in the transactions and the payment-mode totals (the drawer), not in revenue.
+              </p>
+            )}
           </section>
 
           <div className="dash-grid">
@@ -88,7 +95,8 @@ export function DailyCash() {
                     ))}
                   </tbody>
                   <tfoot>
-                    <tr><td>Total</td><td className="ta-r num">{money(n(data.fees) + n(data.services))}</td><td className="ta-r num">{money(data.expenses)}</td><td className="ta-r num">{money(data.net)}</td></tr>
+                    {/* QA-02 (Gate 4): the drawer total is the sum of the rows above, which includes money collected on bills cancelled later */}
+                    <tr><td>Total</td><td className="ta-r num">{money(data.by_mode.reduce((s, r) => s + n(r.in), 0))}</td><td className="ta-r num">{money(data.by_mode.reduce((s, r) => s + n(r.out), 0))}</td><td className="ta-r num">{money(data.by_mode.reduce((s, r) => s + n(r.net), 0))}</td></tr>
                   </tfoot>
                 </table>
               </div>

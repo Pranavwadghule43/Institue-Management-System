@@ -73,6 +73,7 @@ export default function Admission() {
   const [plan, setPlan] = useState<PlanRow[]>([]);
   const [handSet, setHandSet] = useState(false);
   useEffect(() => {
+    if (balance === 0 && handSet) return; // Keep the draft in case the initial payment changes again.
     setPlan((current) => (handSet && current.length ? rebalance(current, balance) : evenPlan(f.installments, f.firstDue, balance)));
     // Only these three re-plan; a hand edit itself must not (it would refill a box while it is being typed in).
     // eslint-disable-next-line react-hooks/exhaustive-deps

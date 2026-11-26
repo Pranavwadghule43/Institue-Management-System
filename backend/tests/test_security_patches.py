@@ -176,16 +176,20 @@ def test_old_hashes_still_work_and_are_upgraded(client, monkeypatch):
 # ----------------------------------------------------------------- SEC-08 / SEC-13 production start checks
 
 
-def test_production_refuses_unsafe_settings():
+def test_production_refuses_unsafe_settings(tmp_path):
     unsafe = Settings(_env_file=None, app_env="production", database_url="postgresql+psycopg://u:p@db.example.supabase.co:5432/postgres?sslmode=require",
                       frontend_origin="http://localhost:5173", expose_docs=True, data_enc_key=None, password_hash_n=16384)
     problems = " | ".join(production_problems(unsafe))
     for expected in ("DATA_ENC_KEY", "FRONTEND_ORIGIN", "EXPOSE_DOCS", "PASSWORD_HASH_N", "verify-full"):
         assert expected in problems
+    ca = tmp_path / "ca.crt"  # Gate 4: the CA file must be an absolute path to a readable file
+    ca.write_text("synthetic")
     safe = Settings(_env_file=None, app_env="production", data_enc_key="k", frontend_origin="https://ims.example.in",
                     password_hash_n=2**17,
-                    database_url="postgresql+psycopg://u:p@db.example.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert=ca.crt")
+                    database_url=f"postgresql+psycopg://u:p@db.example.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert={ca}")
     assert production_problems(safe) == []
+    relative = safe.model_copy(update={"database_url": safe.database_url.replace(str(ca), "ca.crt")})
+    assert any("absolute" in p for p in production_problems(relative))
 
 
 # ----------------------------------------------------------------- SEC-06 documents encrypted on disk
