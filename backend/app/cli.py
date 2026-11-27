@@ -4,6 +4,7 @@
   python -m app.cli create-admin USER "Name"  # the single Admin account (password prompted, never echoed)
   python -m app.cli reset-password USER       # last resort for a forgotten password (prompted, never echoed)
   python -m app.cli check-production          # lists settings that would stop a production start (SEC-08)
+  python -m app.cli check-database-identity   # connects once; refuses unless the login is the restricted ims_api role
 """
 import getpass
 import sys
@@ -75,6 +76,26 @@ def main(argv: list[str]) -> None:
             problems = production_problems(settings)
             print("Production settings OK." if not problems else "Fix before going live:\n- " + "\n- ".join(problems))
             raise SystemExit(1 if problems else 0)
+        elif argv[:1] == ["check-database-identity"]:
+            # Gate 5A T2: opens ONE connection with the API's settings and applies the production identity check to it.
+            from .db import engine
+            from .db_identity import RUNTIME_ROLE, DatabaseIdentityError, check_connection
+            try:
+                raw = engine.raw_connection()  # production: the engine's own connect check runs here
+                try:
+                    check_connection(raw.dbapi_connection)
+                finally:
+                    raw.close()
+            except DatabaseIdentityError as e:
+                print(f"REFUSED: {e}")
+                raise SystemExit(1)
+            except Exception as e:  # noqa: BLE001
+                print(f"REFUSED: database identity check could not be completed ({type(e).__name__})")
+                raise SystemExit(1)
+            finally:
+                engine.dispose()
+            print(f"Database identity OK: restricted role {RUNTIME_ROLE}, no privileged attributes, memberships or ownership; "
+                  "TLS verify-full in use (remote database).")
         else:
             print(__doc__)
 

@@ -61,6 +61,15 @@ def start_server(prefix: str) -> tuple[str, callable]:
 
 _uri, _stop = start_server("ims-pg-")
 TEST_DATABASE_URL = _uri.replace("postgresql://", "postgresql+psycopg://", 1)
+# Gate 5A T1/T3: the suites read no settings file at all (never a developer's backend/.env), can never be authorized for a
+# remote database, and refuse a non-local test database before anything connects.
+os.environ["IMS_ENV_FILE"] = "none"
+os.environ.pop("IMS_LIVE_DB_AUTHORIZED", None)
+for _var in ("PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+    os.environ.pop(_var, None)
+from app.db_target import require_target  # noqa: E402  (pure module: imports no settings)
+
+require_target(TEST_DATABASE_URL, "test database")
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DATA_ENC_KEY"] = Fernet.generate_key().decode()  # documents (25 Nov: renamed from AADHAAR_ENC_KEY)
 # Fast password hashes for the test suites (production refuses less than 131072).

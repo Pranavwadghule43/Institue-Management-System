@@ -1,13 +1,30 @@
 import os
+import stat
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
-from pydantic import AliasChoices, Field, SecretStr
+from dotenv import dotenv_values
+from pydantic import AliasChoices, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from . import db_target
+
+# Gate 5A T1: the settings file is never chosen by the current working directory. It is, in this order:
+#   * IMS_ENV_FILE=<absolute path>  (production: required; the Passenger startup file sets it to <app root>/.env);
+#   * IMS_ENV_FILE=none             (no file at all: settings come only from the environment, e.g. the test suites);
+#   * unset, development only: backend/.env next to this package, if it exists (never the folder you started in).
+ENV_FILE_VAR = "IMS_ENV_FILE"
+DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+_AMBIGUOUS_KEYS = ("DATABASE_URL", "APP_ENV")
+
+
+class ConfigurationError(RuntimeError):
+    """A missing, ambiguous or unsafe configuration. Messages never contain secret values or connection strings."""
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=None, extra="ignore")
 
     app_env: str = "development"
     app_name: str = "IMS API"
@@ -73,8 +90,8 @@ class Settings(BaseSettings):
 
     @property
     def database_is_local(self) -> bool:
-        host = (urlsplit(self.database_url.replace("+psycopg", "", 1)).hostname or "").lower()
-        return host in ("", "localhost", "127.0.0.1", "::1")
+        # Every host libpq would contact (multi-host, host=/hostaddr=/service= in the query, PGHOST when the URL has none).
+        return db_target.is_local(self.database_url)
 
     def database_tls(self) -> dict:
         """sslmode / sslrootcert as they will reach libpq (URL query; db_sslrootcert fills in the CA file)."""
@@ -85,7 +102,65 @@ class Settings(BaseSettings):
         return out
 
 
-settings = Settings()
+def resolve_env_file(environ=None) -> tuple[Path | None, bool]:
+    """(settings file or None, given explicitly?). Raises ConfigurationError for a bad IMS_ENV_FILE."""
+    env = os.environ if environ is None else environ
+    raw = (env.get(ENV_FILE_VAR) or "").strip()
+    if not raw:
+        return (DEFAULT_ENV_FILE if DEFAULT_ENV_FILE.is_file() else None), False
+    if raw.lower() == "none":
+        return None, True
+    p = Path(raw)
+    if not p.is_absolute():
+        raise ConfigurationError(f"{ENV_FILE_VAR} must be an absolute path to the settings file")
+    if not p.is_file():
+        raise ConfigurationError(f"{ENV_FILE_VAR} names a settings file that does not exist or is not a file: {p}")
+    return p, True
+
+
+def load_settings(environ=None) -> Settings:
+    """Settings from the environment plus the one resolved settings file. Fails safely (ConfigurationError, no secret
+    values) when the configuration is missing, invalid or ambiguous."""
+    env = os.environ if environ is None else environ
+    env_file, explicit = resolve_env_file(env)
+    if env_file is not None:
+        file_values = {k.upper(): v for k, v in dotenv_values(env_file).items() if v is not None}
+        for key in _AMBIGUOUS_KEYS:  # the environment would silently win over the file: refuse instead of guessing
+            if key in file_values and env.get(key) not in (None, file_values[key]):
+                raise ConfigurationError(f"{key} is set both in the environment and in {env_file} with different values; "
+                                         f"remove one, or set {ENV_FILE_VAR}=none to use the environment only")
+    try:
+        s = Settings(_env_file=env_file)
+    except ValidationError as e:
+        fields = sorted({".".join(str(p) for p in err["loc"]).upper() for err in e.errors()})
+        raise ConfigurationError(f"configuration missing or invalid: {', '.join(fields)} "
+                                 f"(settings file: {env_file or 'none'})") from None
+    if s.production:
+        if not explicit or env_file is None:
+            raise ConfigurationError(f"production needs {ENV_FILE_VAR}=<absolute path of the private settings file>; "
+                                     "the implicit backend/.env and environment-only settings are not used in production")
+        if os.name == "posix" and stat.S_IMODE(env_file.stat().st_mode) & 0o077:
+            raise ConfigurationError(f"{env_file} must be readable by this account only (chmod 600)")
+    return s
+
+
+def database_target_problems(s: Settings, environ=None) -> list[str]:
+    """Gate 5A T1: outside production only a local database, unless the owner authorized a remote one for this run.
+    Checked before the engine exists, i.e. before the first connection."""
+    if s.production:
+        return []
+    remote = db_target.remote_hosts(s.database_url, environ)
+    if not remote or db_target.remote_authorized(environ):
+        return []
+    return [f"DATABASE_URL points to a remote database ({', '.join(remote)}) while APP_ENV={s.app_env}. Local development "
+            "and tests use a local PostgreSQL. A remote database needs the project owner's explicit approval and "
+            f"{db_target.AUTH_VAR}=OWNER-APPROVED:<reference> set for this run"]
+
+
+settings = load_settings()
+if _target := database_target_problems(settings):
+    raise ConfigurationError("Start refused: " + "; ".join(_target))
+
 
 def production_problems(s: Settings) -> list[str]:
     """Settings that make a production server unsafe (23 Nov security patch SEC-08). Empty list = OK."""

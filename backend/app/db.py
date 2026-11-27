@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from collections.abc import Iterator
@@ -6,6 +7,7 @@ from sqlalchemy import create_engine, event, exc
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings, settings
+from .db_identity import DatabaseIdentityError, check_connection
 from .timing import current_timing
 
 
@@ -27,6 +29,53 @@ def engine_options(s: Settings) -> dict:
 
 engine = create_engine(settings.database_url, **engine_options(settings))
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+# Gate 5A T2: production verifies the effective database identity on every NEW physical connection (one small catalog
+# query when the pool opens or replaces a connection; nothing per request). A refused connection is closed, never pooled.
+ENFORCE_IDENTITY = settings.production
+_identity = {"verified": False, "next_attempt": 0.0, "problem": "not checked yet"}
+IDENTITY_RETRY_SECONDS = 5.0
+log = logging.getLogger("ims.db")
+
+
+if ENFORCE_IDENTITY:
+    @event.listens_for(engine, "connect")
+    def _verify_identity(dbapi_connection, record) -> None:
+        try:
+            check_connection(dbapi_connection)
+        except DatabaseIdentityError as e:
+            _identity.update(verified=False, problem=str(e))  # stop serving until a connection passes again
+            log.error("%s", e)
+            raise
+        _identity.update(verified=True, problem=None)
+
+
+def identity_verified() -> bool:
+    return (not ENFORCE_IDENTITY) or _identity["verified"]
+
+
+def ensure_identity() -> bool:
+    """Per process: True once a connection passed the identity check. Otherwise opens one (at most every few seconds,
+    so an unreachable database is not hammered) and returns whether it passed. Never raises."""
+    if identity_verified():
+        return True
+    now = time.monotonic()
+    if now < _identity["next_attempt"]:
+        return False
+    _identity["next_attempt"] = now + IDENTITY_RETRY_SECONDS
+    try:
+        with engine.connect():
+            pass
+    except DatabaseIdentityError:
+        return False
+    except Exception as e:  # noqa: BLE001 - unreachable database, bad credentials, TLS failure: not verified
+        _identity.update(verified=False, problem=f"database unavailable ({type(e).__name__})")
+        log.error("database identity check could not be completed: %s", type(e).__name__)
+        return False
+    if not _identity["verified"]:
+        # a pooled connection existed from before; force a fresh, checked one next time
+        engine.dispose()
+    return _identity["verified"]
 
 # A process forked after connections were opened must never reuse the parent's sockets (Passenger, gunicorn --preload).
 if hasattr(os, "register_at_fork"):

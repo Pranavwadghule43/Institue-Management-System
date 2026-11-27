@@ -46,6 +46,8 @@ sys.path.insert(0, str(HERE.parent))
 def load_env_file(path: str | None) -> None:
     if not path:
         return
+    # Gate 5A T1: app.config reads exactly this file (never a .env chosen by the working directory).
+    os.environ.setdefault("IMS_ENV_FILE", str(Path(path).resolve()))
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:

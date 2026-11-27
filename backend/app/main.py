@@ -8,8 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from . import errors, security
+from . import db, errors, security
 from .common import request_ctx
 from .config import settings
 from .db import get_db
@@ -37,6 +38,18 @@ errors.install(app)
 
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
                     "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
+
+
+if db.ENFORCE_IDENTITY:
+    # Gate 5A T2 (production): no request is served until this process holds a database connection that passed the
+    # restricted-identity check (db_identity.py). Plain per-request middleware, so it works under Passenger + a2wsgi,
+    # which run no ASGI lifespan events. Once verified it costs one boolean test per request.
+    @app.middleware("http")
+    async def require_verified_database_identity(request: Request, call_next):
+        if not db.identity_verified() and not await run_in_threadpool(db.ensure_identity):
+            return JSONResponse(errors._body("DATABASE_IDENTITY_NOT_VERIFIED", "The service is temporarily unavailable. Please try again later."),
+                                status_code=503, headers={"Retry-After": "30"})
+        return await call_next(request)
 
 
 @app.middleware("http")

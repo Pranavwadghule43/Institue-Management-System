@@ -14,13 +14,25 @@ cp .env.example .env            # fill DATABASE_URL, DATA_ENC_KEY
 .venv/Scripts/python -m pytest -p no:logging               # local throwaway Postgres, never the shared DB
 ```
 
-For the current local integration, use the project owner's authorized Supabase session-pooler connection in
-`backend/.env`. For the `postgres` database account, the pooler username is `postgres.tiusjvbrbjsxfmvhursm`.
-Copy the host and port from the project's **Connect → Session pooler** dialog and use `sslmode=require`.
-Percent-encode reserved characters in the database password before putting it in the URL.
-Run Uvicorn from `backend/` so the settings loader finds that file. An exported `DATABASE_URL` takes precedence.
-Check `http://127.0.0.1:8000/api/v1/health/db` before signing in. If it returns 503, check the backend log for the
-connection failure category. A database password rejection means the pooler could not establish the API's connection.
+**Settings file (Gate 5A).** The settings file is never picked by the folder you start in. It is:
+- `IMS_ENV_FILE=<absolute path>` when set (production: required; the Passenger startup file sets `<app root>/.env`);
+- `IMS_ENV_FILE=none` for environment variables only (the test suites);
+- otherwise, outside production, `backend/.env` next to the code.
+
+If `DATABASE_URL` or `APP_ENV` is set both in the environment and in that file with different values, the start is
+refused instead of silently preferring one.
+
+**Local development uses a local PostgreSQL.** Outside production, a remote database (Supabase or any other host) is
+refused before the first connection. Using the shared Supabase project from a laptop needs the project owner's explicit
+approval and `IMS_LIVE_DB_AUTHORIZED=OWNER-APPROVED:<reference>` set for that run. Then use the session pooler
+(`postgres.tiusjvbrbjsxfmvhursm` for the `postgres` account) with `sslmode=verify-full&sslrootcert=<Supabase CA file>`,
+and percent-encode reserved characters in the password. Check `http://127.0.0.1:8000/api/v1/health/db` before signing in.
+
+**Production identity.** In production the API serves requests only over connections whose effective database identity is
+the restricted `ims_api` role. Every new connection is checked: no superuser, BYPASSRLS, CREATEDB/CREATEROLE or role
+membership, no ownership, and TLS verify-full. Otherwise every request gets 503. Check it on the server with
+`python -m app.cli check-database-identity`. Migrations and backups use their own owner connections (`psql`,
+`scripts/backup_db.py`), never the API.
 
 First-time setup for a new database only, with authorization to write to that database:
 

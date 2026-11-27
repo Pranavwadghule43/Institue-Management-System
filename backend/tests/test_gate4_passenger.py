@@ -37,7 +37,7 @@ def passenger():
         subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "current"), str(BACKEND)], check=True, capture_output=True)
     else:
         (root / "current").symlink_to(BACKEND, target_is_directory=True)
-    keep = {k: os.environ.get(k) for k in ("IMS_DATA_ROOT", "PGSSLMODE", "PGSSLROOTCERT", "TMPDIR")}
+    keep = {k: os.environ.get(k) for k in ("IMS_DATA_ROOT", "PGSSLMODE", "PGSSLROOTCERT", "TMPDIR", "IMS_ENV_FILE")}
     os.environ["IMS_DATA_ROOT"] = str(root / "data")
     cwd = os.getcwd()
     spec = importlib.util.spec_from_file_location("passenger_wsgi_under_test", root / "passenger_wsgi.py")
@@ -73,17 +73,25 @@ def test_startup_file_adds_the_tls_layer_for_a_remote_database(tmp_path):
         subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "current"), str(BACKEND)], check=True, capture_output=True)
     else:
         (root / "current").symlink_to(BACKEND, target_is_directory=True)
-    base = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG", "DATABASE"))} | {
-        "APP_ENV": "production", "FRONTEND_ORIGIN": "https://ims.know-it.in", "EXPOSE_DOCS": "false", "PASSWORD_HASH_N": "131072",
-        "DATA_ENC_KEY": "synthetic-key", "IMS_DATA_ROOT": str(tmp_path)}
+    # The settings come from <app root>/.env only (Gate 5A T1): nothing database- or app-related in the environment.
+    base = {k: v for k, v in os.environ.items()
+            if not k.upper().startswith(("PG", "DATABASE", "APP_ENV", "IMS_ENV_FILE", "FRONTEND", "DATA_ENC", "PASSWORD_HASH"))
+            } | {"IMS_DATA_ROOT": str(tmp_path)}
+    common = ("APP_ENV=production\nFRONTEND_ORIGIN=https://ims.know-it.in\nEXPOSE_DOCS=false\nPASSWORD_HASH_N=131072\n"
+              "DATA_ENC_KEY=synthetic-key\n")
     remote = "postgresql+psycopg://ims_api.example:x@db.example.invalid:5432/postgres"
     code = "import os,sys; sys.path.insert(0, sys.argv[1]); import passenger_wsgi; print(os.environ['PGSSLMODE'], os.environ['PGSSLROOTCERT'])"
+    env_file = root / ".env"
     try:
-        weak = subprocess.run([sys.executable, "-c", code, str(root)], env=base | {"DATABASE_URL": remote + "?sslmode=require"},
-                              capture_output=True, text=True, timeout=120)
+        missing = subprocess.run([sys.executable, "-c", code, str(root)], env=base | {"APP_ENV": "production"},
+                                 capture_output=True, text=True, timeout=120)
+        assert missing.returncode != 0 and "IMS_ENV_FILE names a settings file that does not exist" in missing.stderr
+        env_file.write_text(common + f"DATABASE_URL={remote}?sslmode=require\n")
+        weak = subprocess.run([sys.executable, "-c", code, str(root)], env=base, capture_output=True, text=True, timeout=120)
         assert weak.returncode != 0 and "Production start refused" in weak.stderr and "verify-full" in weak.stderr
-        good = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True, text=True, timeout=120,
-                              env=base | {"DATABASE_URL": remote + f"?sslmode=verify-full&sslrootcert={ca}"})
+        assert ":x@" not in weak.stderr  # never the password or the full address
+        env_file.write_text(common + f"DATABASE_URL={remote}?sslmode=verify-full&sslrootcert={ca}\n")
+        good = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True, text=True, timeout=120, env=base)
         assert good.returncode == 0 and good.stdout.split() == ["verify-full", str(ca)], good.stderr[-800:]
     finally:
         os.rmdir(root / "current") if os.name == "nt" else (root / "current").unlink()

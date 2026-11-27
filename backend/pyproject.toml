@@ -10,6 +10,7 @@ dependencies = [
   "psycopg[binary]>=3.2",
   "pydantic>=2.7",
   "pydantic-settings>=2.3",
+  "python-dotenv>=1.0",  # app.config reads the one explicit settings file (already pinned in requirements.lock)
   "python-multipart>=0.0.9",
   "openpyxl>=3.1",
   "cryptography>=42",
