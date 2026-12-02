@@ -16,7 +16,9 @@ from ..common import (
 from ..db import get_db
 from ..errors import AppError, bad, not_found
 from ..models import AccountLimit, AuditLog, BackupRun, InstituteSettings, NumberSequence, Permission, User, UserPermission
-from ..security import ADMIN_ONLY, PERMISSIONS, CurrentUser, get_current_user, hash_password, require, revoke_sessions, role_label
+from .. import ratelimit
+from ..security import (ADMIN_ONLY, PERMISSIONS, CurrentUser, get_current_user, hash_password, password_problem, require,
+                        revoke_sessions, role_label, verify_password)
 
 router = APIRouter(tags=["administration"])
 manage_staff = require("staff.manage")
@@ -48,7 +50,9 @@ def staff_status(u: User) -> str:
 def staff_out(u: User) -> dict:
     return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": role_label(u.role), "mobile": u.mobile,
             "designation": u.designation, "status": staff_status(u), "last_login_at": u.last_login_at, "created_at": u.created_at,
-            "must_change_password": bool(u.must_change_password), "recovery_key_set": bool(u.recovery_key_hash and u.recovery_key_hash.startswith("scrypt$"))}
+            "must_change_password": bool(u.must_change_password),
+            # Admin row only: whether a recovery email is registered (the address itself is shown on the Account screen).
+            "recovery_email_set": bool(u.email) if u.role == "ADMIN" else None}
 
 
 def account_limit(db: Session) -> dict:
@@ -191,18 +195,43 @@ def unlock_staff(uid: int, db: Session = Depends(get_db), user: CurrentUser = De
     return staff_out(u)
 
 
+class StaffPasswordResetIn(In):
+    admin_password: Str(200)                    # the Admin confirms with their own password
+    temporary_password: Str(128, 8) | None = None  # optional: the Admin's choice; otherwise one is generated
+
+
 @router.post("/staff/{uid}/reset-password")
-def reset_password(uid: int, db: Session = Depends(get_db), user: CurrentUser = Depends(manage_staff)):
+def reset_password(uid: int, body: StaffPasswordResetIn, db: Session = Depends(get_db), user: CurrentUser = Depends(manage_staff)):
+    """Administration -> Staff Management -> Reset Password (2 Dec 2026). Staff can't reset by email.
+    The Admin confirms with their own password, then sets (or lets IMS generate) a temporary password. The staff member
+    must change it at their next sign-in; their sessions end now. The audit log records who, whom and when, never the
+    password."""
+    if wait := ratelimit.check("confirm", user.id):
+        raise AppError(429, "RATE_LIMITED", f"Too many attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+    admin = db.get(User, user.id)
+    if not user.is_admin or not verify_password(body.admin_password, admin.password_hash):
+        audit(db, user.id, "STAFF_PASSWORD_RESET_DENIED", "Staff", str(uid), "Staff password reset refused: Admin password incorrect")
+        db.commit()
+        raise AppError(400, "ADMIN_PASSWORD_INCORRECT", "Your Admin password is incorrect.", {"admin_password": "Your Admin password is incorrect."})
     u = _staff(db, uid)
     _guard_other_staff(u, user)
-    temp = _temp_password()
+    if u.role != "STAFF":
+        raise AppError(400, "CANNOT_CHANGE_ADMIN", "The Admin resets their own password with Forgot Password.")
+    chosen = body.temporary_password
+    if chosen is not None and (problem := password_problem(chosen, u.username)):
+        raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"temporary_password": problem})
+    if chosen is not None and chosen == body.admin_password:
+        raise AppError(400, "PASSWORD_TOO_WEAK", "Don't reuse your own password.", {"temporary_password": "Don't reuse your own password."})
+    temp = chosen or _temp_password()
     u.password_hash, u.locked_until, u.failed_attempts = hash_password(temp), None, 0
     u.must_change_password = True  # SEC-05: the temporary password only opens the Change password screen
-    u.recovery_key_hash = None  # the old key stops working; a new one is shown at their next sign-in
     revoke_sessions(db, u.id)
-    audit(db, user.id, "PASSWORD_RESET", "Staff", str(u.id), f"Temporary password issued for {u.username}")
+    audit(db, user.id, "STAFF_PASSWORD_RESET", "Staff", str(u.id),
+          f"Temporary password {'set by the Admin' if chosen else 'generated'} for {u.username}; "
+          "must be changed at next sign-in; all sessions signed out")
     db.commit()
-    return {"staff": staff_out(u), "temporary_password": temp}
+    # A generated password is shown once to the Admin; one the Admin typed is not sent back.
+    return {"staff": staff_out(u), "temporary_password": None if chosen else temp}
 
 
 # ----------------------------------------------------------------- permissions

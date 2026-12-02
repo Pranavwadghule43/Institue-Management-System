@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pgserver>=0.1.4", "pypdf>=5,<8"]
+dev = ["pytest>=8", "pgserver>=0.1.4; python_version < '3.13'", "pypdf>=5,<8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

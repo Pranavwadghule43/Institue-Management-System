@@ -1,4 +1,9 @@
-"""Tests run against a throwaway local PostgreSQL (pgserver), never the shared Supabase database.
+"""Tests run against a throwaway local PostgreSQL, never the shared Supabase database or the VPS database.
+
+By default that is pgserver (Python 3.12 and older; it bundles PostgreSQL 16). On Python 3.13+, or to test on another
+PostgreSQL version (e.g. 18), point IMS_TEST_DATABASE_URL at an EMPTY database whose name starts with "ims_test":
+    IMS_TEST_DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:5432/ims_test
+The tests drop and recreate every table in it.
 
 The schema is built from app.models plus the account-limit trigger copied from the live DB.
 """
@@ -7,12 +12,18 @@ import tempfile
 
 import logging
 
-import pgserver
 from cryptography.fernet import Fernet
 
-logging.getLogger("pgserver").setLevel(logging.WARNING)
-_srv = pgserver.get_server(tempfile.mkdtemp(prefix="ims-pg-"), cleanup_mode="delete")
-TEST_DATABASE_URL = _srv.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
+if os.environ.get("IMS_TEST_DATABASE_URL"):
+    from sqlalchemy.engine import make_url as _url
+    TEST_DATABASE_URL = os.environ["IMS_TEST_DATABASE_URL"]
+    if not (_url(TEST_DATABASE_URL).database or "").startswith("ims_test"):
+        raise RuntimeError("IMS_TEST_DATABASE_URL must name a disposable database starting with 'ims_test'.")
+else:
+    import pgserver
+    logging.getLogger("pgserver").setLevel(logging.WARNING)
+    _srv = pgserver.get_server(tempfile.mkdtemp(prefix="ims-pg-"), cleanup_mode="delete")
+    TEST_DATABASE_URL = _srv.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DATA_ENC_KEY"] = Fernet.generate_key().decode()  # documents (25 Nov: renamed from AADHAAR_ENC_KEY)
 # Fast password hashes for the test suites (production refuses less than 131072).
@@ -20,6 +31,10 @@ os.environ.setdefault("PASSWORD_HASH_N", "16384")
 # The web addresses the tests call from, so a developer's own backend/.env can't change the results.
 os.environ["FRONTEND_ORIGIN"] = "http://127.0.0.1:5173,http://localhost:5173"
 os.environ["FILE_STORAGE_ROOT"] = tempfile.mkdtemp(prefix="ims-files-")
+# Never send real email from the tests, whatever a developer's backend/.env holds (tests fake the SMTP server).
+os.environ["SMTP_USERNAME"] = ""
+os.environ["SMTP_PASSWORD"] = ""
+os.environ["APP_PUBLIC_URL"] = ""
 
 import itertools  # noqa: E402
 from datetime import date, timedelta  # noqa: E402
@@ -55,12 +70,18 @@ CREATE TRIGGER ims_account_cap_before_role_update BEFORE UPDATE OF role ON publi
 """
 
 if engine.url != make_url(TEST_DATABASE_URL):
-    raise RuntimeError("IMS test fixtures require their disposable pgserver database.")
+    raise RuntimeError("IMS test fixtures require their disposable test database.")
 
+with engine.begin() as c:  # start from an empty schema (a reused ims_test database keeps tables from the last run)
+    c.exec_driver_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public")
 Base.metadata.create_all(engine, tables=[table for table in Base.metadata.sorted_tables if table is not WhatsAppDocumentDelivery.__table__])
 with engine.begin() as c:
     c.execute(text(TRIGGER))
-    c.exec_driver_sql("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN")
+    c.exec_driver_sql("DO $r$ BEGIN "
+                      "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF; "
+                      "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; "
+                      "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF; "
+                      "END $r$")
     c.exec_driver_sql("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO anon, authenticated, service_role")
 with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
     migration = Path(__file__).resolve().parents[1] / "sql" / "2026-11-19_whatsapp_document_deliveries.sql"
@@ -72,8 +93,9 @@ PASSWORD = "secret-pass-1"
 
 @pytest.fixture(autouse=True)
 def fresh_db():
-    from app import ratelimit
-    ratelimit.reset()  # user ids restart in every test, so per-user request counts must too
+    from app import password_reset, ratelimit
+    ratelimit.reset()
+    password_reset.reset_limits()  # user ids restart in every test, so per-user request counts must too
     with engine.begin() as c:
         c.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
         c.execute(text("INSERT INTO account_limits (id) VALUES (1)"))

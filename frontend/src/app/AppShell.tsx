@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import {
-  AlertCircle, Bell, Briefcase, ChevronRight, CornerDownLeft, FileText, KeyRound, LogOut, Menu as MenuIcon,
+  AlertCircle, Bell, Briefcase, ChevronRight, CornerDownLeft, FileText, KeyRound, LogOut, Mail, Menu as MenuIcon,
   Moon, PanelLeftClose, PanelLeftOpen, ReceiptText, Search, Sun, UserRound, Users,
 } from 'lucide-react';
 import logoReverse from '../assets/logo-reverse.png';
@@ -9,7 +9,7 @@ import markReverse from '../assets/mark-reverse.png';
 import { errText, useApp } from './AppContext';
 import { NAV, type NavNode } from './nav';
 import { Avatar, Field, Menu, Modal, useDebounced } from '../components/ui';
-import { RecoveryKeyDialog } from '../components/RecoveryKey';
+import { RecoveryEmailDialog } from '../components/RecoveryEmail';
 import { api, useQuery } from '../api/client';
 import type { AuditItem } from '../api/types';
 import { ago } from '../lib/format';
@@ -64,6 +64,15 @@ export function AppShell() {
       <div className="scrim" onClick={() => setDrawer(false)} />
       <div className="main">
         <Topbar onToggleNav={() => setCollapsed((c) => !c)} collapsed={collapsed} onSearch={() => setCmdk(true)} />
+        {user.role === 'Admin' && !user.recoveryEmailSet && (
+          <div className="callout warning no-print" role="status" style={{ margin: '12px 24px 0' }}>
+            <Mail />
+            <span>
+              Set a recovery email so you can reset the Admin password if you forget it.{' '}
+              <button type="button" className="link-btn" onClick={() => window.dispatchEvent(new Event('ims:recovery-email'))}>Set it now</button>
+            </span>
+          </div>
+        )}
         <main className="content" key={billDesk ? '/services/bills/:id' : loc.pathname}>
           <Suspense fallback={<div className="denied"><span className="spinner" role="status" aria-label="Loading page" /></div>}>
             <Outlet />
@@ -171,6 +180,11 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
   const { data: notes } = useQuery<Notes>('/meta/notifications');
   const [pw, setPw] = useState(false);
   const [rk, setRk] = useState(false);
+  useEffect(() => {
+    const open = () => setRk(true);
+    window.addEventListener('ims:recovery-email', open);
+    return () => window.removeEventListener('ims:recovery-email', open);
+  }, []);
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const attention = (notes?.overdue_fees ?? 0) + (notes?.urgent_jobs ?? 0);
 
@@ -270,9 +284,11 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
           <button className="menu__item" onClick={() => setPw(true)}>
             <KeyRound /> Change password
           </button>
-          <button className="menu__item" onClick={() => setRk(true)}>
-            <KeyRound /> Recovery key
-          </button>
+          {user.role === 'Admin' && (
+            <button className="menu__item" onClick={() => setRk(true)}>
+              <Mail /> Recovery email{!user.recoveryEmailSet && <span className="badge badge--warning" style={{ marginLeft: "auto" }}>Not set</span>}
+            </button>
+          )}
           <div className="menu__sep" />
           <button
             className="menu__item danger"
@@ -286,7 +302,7 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
         </Menu>
       </div>
       <ChangePassword open={pw} onClose={() => setPw(false)} />
-      <RecoveryKeyDialog open={rk} onClose={() => setRk(false)} />
+      {user.role === 'Admin' && <RecoveryEmailDialog open={rk} onClose={() => setRk(false)} />}
     </header>
   );
 }

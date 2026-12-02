@@ -155,8 +155,8 @@ Routers hold both the route and its business rules; there is no separate reposit
 
 ## Security patches (23 Nov 2026)
 
-Password sign-in with a forgotten-password path (every account gets a one-time recovery key at sign-in; without it the
-Admin resets staff, and `python -m app.cli reset-password <user>` works on the server), forced change of temporary passwords, a growing wait instead of a hard lock, encrypted
+Password sign-in with a forgotten-password path (2 Dec 2026: the Admin gets an emailed reset link through Gmail SMTP;
+the Admin resets staff; `python -m app.cli reset-password <user>` works on the server; see `../docs/EMAIL_PASSWORD_RECOVERY.md`), forced change of temporary passwords, a growing wait instead of a hard lock, encrypted
 documents, per-user request limits, stronger password hashing, production start checks, an append-only audit log, a
 hash-pinned package lock and an encrypted backup script. Run `sql/2026-11-23_security_patches.sql` before starting this
 backend. Go-live steps (Supabase lock-down, headers, backups): `../docs/SECURITY_DEPLOYMENT.md`.

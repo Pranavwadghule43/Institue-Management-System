@@ -20,7 +20,7 @@ type ToastKind = 'success' | 'error' | 'info';
 interface Toast { id: number; kind: ToastKind; title: string; body?: string }
 export interface User {
   id: number; name: string; username: string; role: Role; designation: string; permissions: string[]; whatsappDocumentDelivery: boolean;
-  mustChangePassword: boolean; recoveryKeySet: boolean; recoveryKeyReminder: boolean;
+  mustChangePassword: boolean; recoveryEmailSet: boolean; // Admin only: where password reset links go
 }
 
 interface Ctx {
@@ -44,12 +44,11 @@ const toUser = (m: Me): User => ({
   id: m.id, name: m.full_name, username: m.username, role: m.role, designation: m.designation ?? '',
   permissions: m.permissions, whatsappDocumentDelivery: m.whatsapp_document_delivery ?? true,
   mustChangePassword: !!m.must_change_password,
-  recoveryKeySet: m.recovery_key_set ?? true,
-  recoveryKeyReminder: !!m.recovery_key_reminder,
+  recoveryEmailSet: m.recovery_email_set ?? true,
 });
 const NOBODY: User = {
   id: 0, name: '', username: '', role: 'Staff', designation: '', permissions: [], whatsappDocumentDelivery: false,
-  mustChangePassword: false, recoveryKeySet: true, recoveryKeyReminder: false,
+  mustChangePassword: false, recoveryEmailSet: true,
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {

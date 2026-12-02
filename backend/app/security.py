@@ -64,7 +64,7 @@ class CurrentUser:
     permissions: frozenset[str] = field(default_factory=frozenset)
     session_id: int | None = None
     must_change_password: bool = False
-    recovery_key_state: str = "never"  # never | set | used
+    recovery_email_set: bool = False  # Admin only: a registered email for password reset links
 
     @property
     def is_admin(self) -> bool:
@@ -179,7 +179,7 @@ def get_current_user(request: Request, cred: HTTPAuthorizationCredentials | None
     if u.must_change_password and request.url.path.removeprefix(settings.api_v1_prefix) not in RESTRICTED_ALLOWED:
         raise AppError(403, "PASSWORD_CHANGE_REQUIRED", "Change your temporary password to continue.")
     return CurrentUser(u.id, u.username, u.full_name, u.role, u.designation, perms, s.id,
-                       bool(u.must_change_password), recovery_key_state(u))
+                       bool(u.must_change_password), bool(u.email))
 
 
 def require(perm: str):
@@ -213,10 +213,10 @@ def me_payload(u: CurrentUser) -> dict:
     out = {"id": u.id, "username": u.username, "full_name": u.full_name, "role": role_label(u.role),
            "designation": u.designation, "permissions": sorted(ALL_CODES if u.is_admin else u.permissions - ADMIN_ONLY),
            "whatsapp_document_delivery": whatsapp_delivery_enabled(), "must_change_password": u.must_change_password}
-    # Every account keeps a one-time recovery key for a forgotten password. Without one (first sign-in, or after the
-    # Admin reset the password) the app shows the key once, right after sign-in.
-    out["recovery_key_set"] = u.recovery_key_state == "set"
-    out["recovery_key_reminder"] = u.recovery_key_state != "set"
+    # A forgotten Admin password is reset with an emailed link (app/password_reset.py), so the Admin needs a registered
+    # email; the app reminds the Admin until one is set. Staff passwords are reset by the Admin.
+    if u.is_admin:
+        out["recovery_email_set"] = u.recovery_email_set
     return out
 
 
@@ -258,7 +258,7 @@ def _address_blocked(db: Session, ip: str | None, username: str, since) -> bool:
     failures = select(func.count()).where(LoginAttempt.ip_address == ip, LoginAttempt.succeeded.is_(False), LoginAttempt.attempted_at > since)
     if (db.scalar(failures) or 0) < IP_FAILURE_LIMIT:
         return False
-    # A successful sign-in or recovery-key reset proves the owner: only failures after it count against the name.
+    # A successful sign-in or emailed-link reset proves the owner: only failures after it count against the name.
     last_ok = db.scalar(select(func.max(LoginAttempt.attempted_at)).where(
         LoginAttempt.ip_address == ip, LoginAttempt.username == username[:100], LoginAttempt.succeeded.is_(True)))
     after = max(since, last_ok) if last_ok else since
@@ -313,89 +313,14 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     permissions = select(Permission.code).join(UserPermission).where(UserPermission.user_id == u.id).add_cte(
         updates.cte("user_login"), session.cte("new_session"), attempt.cte("successful_attempt"), entry.cte("audit_login"))
     cu = CurrentUser(u.id, u.username, u.full_name, u.role, u.designation, frozenset(db.scalars(permissions)), None,
-                     bool(u.must_change_password), recovery_key_state(u))
+                     bool(u.must_change_password), bool(u.email))
     db.commit()
     return {"token": token, "token_type": "bearer", "expires_at": expires, "user": me_payload(cu)}
 
 
-# ----------------------------------------------------------------- forgotten password: recovery key
-
-# Every account (Admin and Staff) keeps a one-time recovery key, shown once in the app right after sign-in and stored
-# only as a hash. With it, a forgotten password is reset from the sign-in page; the reset hands out a new key at once.
-# No key either? The Admin resets a staff password (Staff page); the server console resets any account.
-RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
-
-
-def recovery_key_state(u: User) -> str:
-    """set = a usable key exists; anything else means the app should hand out a new one."""
-    if not u.recovery_key_hash:
-        return "never"
-    return "set" if u.recovery_key_hash.startswith("scrypt$") else "used"
-
-
-def new_recovery_key() -> str:
-    raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(25))  # 25 x log2(31) = 124 bits
-    return "-".join(raw[i:i + 5] for i in range(0, 25, 5))
-
-
-def _clean_key(key: str) -> str:
-    return "".join(ch for ch in key.upper() if ch in RECOVERY_ALPHABET)
-
-
-class RecoveryKeyIn(In):
-    current_password: Str(200)
-
-
-@router.post("/recovery-key")
-def create_recovery_key(body: RecoveryKeyIn, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Shown once. A new key replaces the old one. Any account, after confirming its password."""
-    u = db.scalars(select(User).where(User.id == user.id).with_for_update()).one()
-    if not verify_password(body.current_password, u.password_hash):
-        raise AppError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.", {"current_password": "Current password is incorrect."})
-    key = new_recovery_key()
-    u.recovery_key_hash = hash_password(_clean_key(key))
-    audit(db, u.id, "RECOVERY_KEY_CREATED", "Auth", u.username, "Recovery key created (any earlier key no longer works)")
-    db.commit()
-    return {"recovery_key": key}
-
-
-class RecoverIn(In):
-    username: Str(100)
-    recovery_key: Str(60)
-    new_password: Str(128, 8)
-
-
-@router.post("/recover")
-def recover(body: RecoverIn, request: Request, db: Session = Depends(get_db)):
-    """Forgotten password: username + recovery key + new password. The key works once, so the answer carries the
-    account's next key (shown once on the sign-in page); all sessions end.
-    Wrong keys count like wrong passwords (same wait and per-address limit). The key is long enough (124 bits) that
-    it also works during a wait, so someone guessing the password can't keep the Admin out."""
-    username = body.username.lower()
-    u = db.scalars(select(User).where(User.username == username, User.deleted_at.is_(None)).with_for_update()).first()
-    ip = request.client.host if request.client else None
-    t = now()
-    usable = u is not None and u.is_active and recovery_key_state(u) == "set"
-    valid = verify_password(_clean_key(body.recovery_key), u.recovery_key_hash if usable else DUMMY_HASH)
-    if not (usable and valid):
-        db.add(LoginAttempt(username=username[:100], succeeded=False, ip_address=ip))
-        if u is not None and u.is_active:
-            u.failed_attempts += 1
-            if u.failed_attempts >= settings.login_max_attempts:
-                u.locked_until = t + timedelta(seconds=wait_seconds(u.failed_attempts))
-        db.commit()
-        raise AppError(400, "RECOVERY_FAILED", "Username or recovery key is incorrect.")
-    if problem := password_problem(body.new_password, u.username):
-        db.rollback()
-        raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"new_password": problem})
-    next_key = new_recovery_key()
-    u.password_hash = hash_password(body.new_password)
-    u.recovery_key_hash, u.must_change_password, u.failed_attempts, u.locked_until = hash_password(_clean_key(next_key)), False, 0, None
-    revoke_sessions(db, u.id)
-    db.add(LoginAttempt(username=username[:100], succeeded=True, ip_address=ip))
-    audit(db, u.id, "PASSWORD_RECOVERED", "Auth", u.username, "Password reset with the recovery key; new key issued; all sessions signed out")
-    db.commit()
-    return {"recovery_key": next_key}
+# ----------------------------------------------------------------- forgotten password
+# 2 Dec 2026: the one-time recovery keys are removed. The Admin resets a forgotten password with an emailed link
+# (app/password_reset.py); the Admin resets Staff passwords (Staff Management); the server console is the last resort.
 
 
 def reset_password_console(db: Session, username: str, password: str) -> User:

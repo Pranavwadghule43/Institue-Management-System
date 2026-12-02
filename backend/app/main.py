@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import errors, security
+from . import errors, password_reset, security
 from .common import request_ctx
 from .config import settings
 from .db import get_db
@@ -97,7 +97,7 @@ def health_db(db: Session = Depends(get_db)):
     return {"status": "ok", "service": "ims-api", "database": "ok"}
 
 
-for r in (security.router, academics.router, enquiries.router, students.router, fees.router, services.router, jobs.router, bills.router,
+for r in (security.router, password_reset.router, academics.router, enquiries.router, students.router, fees.router, services.router, jobs.router, bills.router,
           expenses.router, finance.router, dashboard.router, reports.router, admin.router, whatsapp.router):
     api.include_router(r)
 app.include_router(api)

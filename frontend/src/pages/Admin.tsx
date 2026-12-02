@@ -10,6 +10,78 @@ import { ago, dateTime } from '../lib/format';
 
 /* ------------------------------ Staff (UX-023): 1 Admin + max 4 Staff ------------------------------ */
 
+/** 2 Dec 2026 — Administration → Staff → Reset password. Staff can't reset by email: the Admin confirms with their own
+    password and sets (or lets IMS generate) a temporary password. The staff member must change it at the next sign-in;
+    their sessions end now; the audit log records the reset (never the password). */
+function StaffPasswordReset({ member, onClose, onGenerated }: { member: StaffMember | null; onClose: () => void; onGenerated: (name: string, password: string) => void }) {
+  const { toast } = useApp();
+  const [mode, setMode] = useState<'generate' | 'choose'>('generate');
+  const [f, setF] = useState({ admin: '', temp: '', again: '' });
+  const [errs, setErrs] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (member) { setMode('generate'); setF({ admin: '', temp: '', again: '' }); setErrs({}); }
+  }, [member]);
+  const submit = async () => {
+    const e: Record<string, string> = {};
+    if (!f.admin) e.admin_password = 'Enter your Admin password';
+    if (mode === 'choose') {
+      if (f.temp.length < 10) e.temporary_password = 'At least 10 characters';
+      else if (f.temp !== f.again) e.again = 'Passwords don’t match';
+    }
+    setErrs(e);
+    if (Object.keys(e).length) return;
+    setBusy(true);
+    try {
+      const r = await write(api<{ temporary_password: string | null }>(`/staff/${member!.id}/reset-password`, {
+        method: 'POST', body: { admin_password: f.admin, ...(mode === 'choose' ? { temporary_password: f.temp } : {}) },
+      }));
+      if (r.temporary_password) onGenerated(member!.full_name, r.temporary_password);
+      else toast('success', 'Temporary password set', `Give it to ${member!.full_name} in person. They must change it when they sign in.`);
+      onClose();
+    } catch (err) {
+      const fields = (err as { fields?: Record<string, string> }).fields ?? {};
+      if (Object.keys(fields).length) setErrs(fields);
+      else toast('error', errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={!!member} onClose={busy ? () => {} : onClose}>
+      <div className="modal__head">
+        <div className="modal__icon warning"><KeyRound /></div>
+        <div>
+          <h2>Reset password for {member?.full_name}</h2>
+          <p>They’ll be signed out everywhere and must choose their own password at their next sign-in.</p>
+        </div>
+      </div>
+      <div className="modal__body stack" style={{ gap: 12 }}>
+        <Field label="Temporary password" htmlFor="sr-mode">
+          <Segmented<'generate' | 'choose'> value={mode} onChange={setMode} options={[{ value: 'generate', label: 'Generate one' }, { value: 'choose', label: 'I’ll type it' }]} />
+        </Field>
+        {mode === 'choose' && (
+          <>
+            <Field label="New temporary password" htmlFor="sr-t" error={errs.temporary_password} hint="At least 10 characters; not their username or a common password.">
+              <input id="sr-t" type="password" className="input" autoComplete="new-password" value={f.temp} onChange={(e) => setF({ ...f, temp: e.target.value })} />
+            </Field>
+            <Field label="Repeat temporary password" htmlFor="sr-a" error={errs.again}>
+              <input id="sr-a" type="password" className="input" autoComplete="new-password" value={f.again} onChange={(e) => setF({ ...f, again: e.target.value })} />
+            </Field>
+          </>
+        )}
+        <Field label="Your Admin password" htmlFor="sr-p" error={errs.admin_password} hint="Confirms it’s you.">
+          <input id="sr-p" type="password" className="input" autoComplete="current-password" value={f.admin} onChange={(e) => setF({ ...f, admin: e.target.value })} />
+        </Field>
+      </div>
+      <div className="modal__foot">
+        <button className="btn btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy && <span className="spinner" />} Reset password</button>
+      </div>
+    </Modal>
+  );
+}
+
 function TempPassword({ value, name, onClose }: { value: string | null; name: string; onClose: () => void }) {
   const { toast } = useApp();
   return (
@@ -115,7 +187,9 @@ export function Staff() {
                     <td>
                       <StatusDot s={s.status} />
                       {s.must_change_password && <span className="muted" style={{ display: 'block', fontSize: 11 }}>Temporary password</span>}
-                      {!s.must_change_password && s.recovery_key_set === false && <span className="muted" style={{ display: 'block', fontSize: 11 }}>No recovery key yet</span>}
+                      {s.role === 'Admin' && s.recovery_email_set === false && (
+                        <button type="button" className="link-btn" style={{ display: 'block', fontSize: 11 }} onClick={() => window.dispatchEvent(new Event('ims:recovery-email'))}>Recovery email not set</button>
+                      )}
                     </td>
                     <td>{s.last_login_at ? ago(s.last_login_at) : '—'}</td>
                     <td className="ta-r">
@@ -142,17 +216,7 @@ export function Staff() {
         )}
       </section>
 
-      <Confirm open={!!reset} onClose={() => setReset(null)} icon={<KeyRound />} title={`Reset password for ${reset?.full_name}?`}
-        body="A temporary password will be generated and their active sessions signed out." confirmLabel="Reset password"
-        onConfirm={async () => {
-          try {
-            const r = await write(api<{ temporary_password: string }>(`/staff/${reset!.id}/reset-password`, { method: 'POST' }));
-            setTemp({ name: reset!.full_name, password: r.temporary_password });
-          } catch (e) {
-            toast('error', errText(e));
-          }
-          setReset(null);
-        }} />
+      <StaffPasswordReset member={reset} onClose={() => setReset(null)} onGenerated={(name, password) => setTemp({ name, password })} />
       <Confirm
         open={!!toggle}
         onClose={() => setToggle(null)}

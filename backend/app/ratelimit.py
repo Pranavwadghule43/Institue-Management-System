@@ -19,6 +19,7 @@ LIMITS = {
     "document": 60,        # service-job document downloads
     "upload": 30,          # service-job document uploads
     "whatsapp": 20,        # automatic WhatsApp PDF sends
+    "confirm": 5,          # Admin password confirmations (Staff password reset)
 }
 
 _hits: dict[tuple[str, int], deque] = defaultdict(deque)

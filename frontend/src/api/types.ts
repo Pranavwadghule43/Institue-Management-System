@@ -12,7 +12,7 @@ export type Money = string;
 
 export interface Ref { id: number; name: string }
 
-export interface Me { id: number; username: string; full_name: string; role: Role; designation: string | null; permissions: string[]; whatsapp_document_delivery?: boolean; must_change_password?: boolean; recovery_key_set?: boolean; recovery_key_reminder?: boolean }
+export interface Me { id: number; username: string; full_name: string; role: Role; designation: string | null; permissions: string[]; whatsapp_document_delivery?: boolean; must_change_password?: boolean; recovery_email_set?: boolean }
 
 export interface Course {
   id: number; code: string; name: string; duration_months: number | null; fee: Money; description: string | null; is_active: boolean;
@@ -122,8 +122,9 @@ export interface SeriesRow extends DayTotals { key: string; receipts: number; bi
 export interface StaffMember {
   id: number; username: string; full_name: string; role: Role; mobile: string | null; designation: string | null;
   status: 'Active' | 'Disabled' | 'Locked'; last_login_at: string | null; created_at: string; permissions?: string[];
-  must_change_password?: boolean; recovery_key_set?: boolean;
+  must_change_password?: boolean; recovery_email_set?: boolean | null;
 }
+export interface RecoveryEmail { email: string | null; email_configured: boolean; link_minutes: number }
 export interface AccountLimit { admin_accounts: number; staff_used: number; staff_limit: number; staff_remaining: number }
 export interface Settings {
   institute: { name: string | null; tagline: string | null; address: string | null; phone: string | null; email: string | null; timezone: string };

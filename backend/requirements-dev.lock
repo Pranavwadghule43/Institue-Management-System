@@ -443,7 +443,7 @@ packaging==26.3 \
     # via
     #   -c /tmp/constraints.txt
     #   pytest
-pgserver==0.1.4 \
+pgserver==0.1.4 ; python_full_version < '3.13' \
     --hash=sha256:0cc5a64f40749c0e9752cd63784e63dfcf1f3e5ecd2279b6b59f7c64fb520fb4 \
     --hash=sha256:1a5d07c61d51f2abfef4ef61e2ef5cd014b994f7e09de8d3c140d2cf370e84a8 \
     --hash=sha256:206e58be4f01db433df882c6d781ea1058d604f9c23acfc6ce3401ba717bc6ad \

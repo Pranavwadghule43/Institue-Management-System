@@ -30,6 +30,18 @@ class Settings(BaseSettings):
     # IMS no longer collects Aadhaar, so the key is now named DATA_ENC_KEY; the old name AADHAAR_ENC_KEY is still read so
     # existing servers keep working and older encrypted files stay readable. AADHAAR_HASH_KEY is no longer used.
     data_enc_key: str | None = Field(None, validation_alias=AliasChoices("data_enc_key", "aadhaar_enc_key"))
+    # Admin password recovery by email (2 Dec 2026): Gmail SMTP on port 587 with STARTTLS and a Gmail App Password.
+    # Keep SMTP_PASSWORD only in the server's environment / env file, never in Git.
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_username: str = ""                      # the Gmail address that sends
+    smtp_password: SecretStr = SecretStr("")     # its 16-character Gmail App Password
+    smtp_from_email: str = ""                    # default: SMTP_USERNAME
+    smtp_from_name: str = "Updaate Computers IMS"
+    smtp_timeout_seconds: int = 20
+    password_reset_minutes: int = 15             # how long a reset link works
+    # The web address put in reset links. Default: the first FRONTEND_ORIGIN. Must be https:// in production.
+    app_public_url: str = ""
     whatsapp_enabled: bool = False
     whatsapp_access_token: SecretStr = SecretStr("")
     whatsapp_app_secret: SecretStr = SecretStr("")
@@ -54,6 +66,14 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.frontend_origin.split(",") if o.strip()]
 
     @property
+    def public_url(self) -> str:
+        return (self.app_public_url or (self.origins[0] if self.origins else "")).rstrip("/")
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host and self.smtp_username and self.smtp_password.get_secret_value())
+
+    @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.institute_timezone)
 
@@ -71,6 +91,14 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("set FRONTEND_ORIGIN to the real https:// web address")
     if s.expose_docs:
         problems.append("EXPOSE_DOCS must be off in production")
+    if not s.public_url.lower().startswith("https://"):
+        problems.append(f"APP_PUBLIC_URL (address used in password reset links) must be https:// (got {s.public_url or 'nothing'})")
+    if not s.smtp_configured:
+        problems.append("set SMTP_USERNAME and SMTP_PASSWORD (Gmail App Password): Admin password recovery emails need them")
+    elif s.smtp_port != 587:
+        problems.append("SMTP_PORT must be 587 (STARTTLS)")
+    if not 5 <= s.password_reset_minutes <= 60:
+        problems.append("PASSWORD_RESET_MINUTES must be between 5 and 60")
     if s.password_hash_n < 2**17:
         problems.append("PASSWORD_HASH_N must be at least 131072 in production")
     db = s.database_url.lower()

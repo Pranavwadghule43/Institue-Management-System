@@ -4,6 +4,8 @@
   python -m app.cli create-admin USER "Name"  # the single Admin account (password prompted, never echoed)
   python -m app.cli reset-password USER       # last resort for a forgotten password (prompted, never echoed)
   python -m app.cli check-production          # lists settings that would stop a production start (SEC-08)
+  python -m app.cli set-admin-email EMAIL     # the Admin's recovery email (where password reset links go)
+  python -m app.cli send-test-email EMAIL     # checks the SMTP settings by sending one test message
 """
 import getpass
 import sys
@@ -70,6 +72,30 @@ def main(argv: list[str]) -> None:
                 raise SystemExit("Passwords must match.")
             u = reset_password_console(db, argv[1], pw)
             print(f"Password changed for {u.username}. All its sessions were signed out.")
+        elif argv[:1] == ["set-admin-email"] and len(argv) == 2:
+            import re
+
+            from .common import audit
+            from .mailer import mask
+            from .password_reset import EMAIL_PATTERN
+            email = argv[1].strip().lower()
+            if not re.fullmatch(EMAIL_PATTERN, email):
+                raise SystemExit("That doesn't look like an email address.")
+            admin = db.scalars(select(User).where(User.role == "ADMIN", User.deleted_at.is_(None))).first()
+            if admin is None:
+                raise SystemExit("No Admin account yet (create-admin first).")
+            old, admin.email = admin.email, email
+            audit(db, None, "RECOVERY_EMAIL_CHANGED", "Auth", admin.username,
+                  f"Recovery email set from the server console: {mask(old)} -> {mask(email)}")
+            db.commit()
+            print(f"Recovery email of {admin.username} set to {email}.")
+        elif argv[:1] == ["send-test-email"] and len(argv) == 2:
+            from .mailer import MailError, send
+            try:
+                send(argv[1], "IMS test email", "This is a test from Updaate Computers IMS. Email delivery works.", kind="test email")
+            except MailError as e:
+                raise SystemExit(f"Not sent: {e}.")
+            print(f"Test email sent to {argv[1]}. Check the inbox (and the spam folder).")
         elif argv[:1] == ["check-production"]:
             from .config import production_problems, settings
             problems = production_problems(settings)

@@ -218,7 +218,7 @@ def user_ref(names: dict[int, str], uid: int | None) -> dict | None:
 
 request_ctx: ContextVar[tuple[str | None, str | None]] = ContextVar("request_ctx", default=(None, None))
 
-_CATEGORY_RULES = [("Deleted", r"DELETED|REVERSED|CANCELLED|ARCHIVED"), ("Security", r"LOGIN|LOGOUT|PERMISSION|PASSWORD|BACKUP|STAFF|AADHAAR|SESSION"),
+_CATEGORY_RULES = [("Deleted", r"DELETED|REVERSED|CANCELLED|ARCHIVED"), ("Security", r"LOGIN|LOGOUT|PERMISSION|PASSWORD|BACKUP|STAFF|AADHAAR|SESSION|RECOVERY"),
                    ("Money", r"PAYMENT|BILL|EXPENSE|RECEIPT")]
 
 

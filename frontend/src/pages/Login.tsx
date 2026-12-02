@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, MailCheck } from 'lucide-react';
 import logo from '../assets/logo.png';
 import { errText, useApp } from '../app/AppContext';
 import { api, ApiError } from '../api/client';
-import { KeyReveal } from '../components/RecoveryKey';
 import { Field } from '../components/ui';
 import { INSTITUTE } from '../lib/whatsapp';
 
 /* UX-001 — Staff sign-in. The server checks the password, throttles repeated failures (FR-003)
    and never reveals whether an account exists (M01).
    23 Nov (SEC-03): after repeated wrong passwords the wait grows; the countdown comes from the server.
-   Forgot password: everyone resets with their own one-time recovery key; without one, the Admin resets staff. */
+   Forgot password (2 Dec 2026): the Admin gets a single-use reset link by email (15 minutes); Staff ask the Admin. */
 export default function Login() {
   const { signIn } = useApp();
   const nav = useNavigate();
@@ -53,7 +52,7 @@ export default function Login() {
     <div className="signin">
       <div className="signin__band" aria-hidden />
       <main className="signin__main">
-        {forgot ? <ForgotPassword onDone={() => setForgot(false)} initialUser={username} /> : (
+        {forgot ? <ForgotPassword onDone={() => setForgot(false)} /> : (
         <form className="signin__card" onSubmit={submit} noValidate>
           <img className="signin__logo" src={logo} alt={INSTITUTE} />
           <div className="signin__heading">
@@ -102,23 +101,20 @@ export default function Login() {
 }
 
 
-/** Username + recovery key + new password. The answer carries the next key, shown once here. */
-function ForgotPassword({ onDone, initialUser }: { onDone: () => void; initialUser: string }) {
-  const [f, setF] = useState({ username: initialUser, key: '', next: '', again: '' });
+/** Admin: registered email -> reset link. The answer is the same for every address, so nothing can be tested here. */
+function ForgotPassword({ onDone }: { onDone: () => void }) {
+  const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [nextKey, setNextKey] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [sent, setSent] = useState('');
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!f.username.trim() || !f.key.trim()) return setError('Enter your username and your recovery key.');
-    if (f.next.length < 10) return setError('New password must be at least 10 characters.');
-    if (f.next !== f.again) return setError('New passwords don’t match.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError('Enter the email address registered for the Admin account.');
     setBusy(true);
     setError('');
     try {
-      const r = await api<{ recovery_key: string }>('/auth/recover', { method: 'POST', body: { username: f.username.trim(), recovery_key: f.key.trim(), new_password: f.next } });
-      setNextKey(r.recovery_key);
+      const r = await api<{ message: string }>('/auth/forgot-password', { method: 'POST', body: { email: email.trim() } });
+      setSent(r.message);
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -127,36 +123,27 @@ function ForgotPassword({ onDone, initialUser }: { onDone: () => void; initialUs
   };
   return (
     <form className="signin__card forgot" onSubmit={submit} noValidate aria-labelledby="fp-title">
-        {!nextKey && <button type="button" className="btn btn-ghost btn-sm" onClick={onDone} style={{ alignSelf: 'flex-start' }}><ArrowLeft /> Back to sign-in</button>}
-        <h2 id="fp-title">Forgot password</h2>
-        {nextKey ? (
-          <>
-            <div className="callout success" role="status"><CheckCircle2 /><span>Password changed. Your old recovery key no longer works — here is your new one. Save it, then sign in with the new password.</span></div>
-            <KeyReveal value={nextKey} saved={saved} onSaved={setSaved} />
-          </>
-        ) : (
-          <div className="stack" style={{ gap: 12 }}>
-            {error && <div className="callout danger" role="alert"><AlertCircle /><span>{error}</span></div>}
-            <Field label="Username" htmlFor="fp-u">
-              <input id="fp-u" className="input" autoComplete="username" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
-            </Field>
-            <Field label="Recovery key" htmlFor="fp-k" hint="The key you saved at your first sign-in, e.g. ABCDE-FGHJK-…">
-              <input id="fp-k" className="input mono" autoComplete="off" spellCheck={false} value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
-            </Field>
-            <Field label="New password" htmlFor="fp-n" hint="At least 10 characters; not your username or a common password.">
-              <input id="fp-n" type="password" className="input" autoComplete="new-password" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} />
-            </Field>
-            <Field label="Repeat new password" htmlFor="fp-a">
-              <input id="fp-a" type="password" className="input" autoComplete="new-password" value={f.again} onChange={(e) => setF({ ...f, again: e.target.value })} />
-            </Field>
-            <button className="btn btn-primary btn-block" disabled={busy}>{busy && <span className="spinner" />} Reset password</button>
-            <div className="forgot__staff">
-              <strong>No recovery key?</strong>
-              <span>Staff: ask the Admin to reset your password (Staff page → Reset password). Admin: ask whoever runs the server.</span>
-            </div>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={onDone} style={{ alignSelf: 'flex-start' }}><ArrowLeft /> Back to sign-in</button>
+      <h2 id="fp-title">Forgot password</h2>
+      {sent ? (
+        <div className="stack" style={{ gap: 12 }}>
+          <div className="callout success" role="status"><MailCheck /><span>{sent}</span></div>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>Open the email on this device and follow the link. Didn’t get it? Check the spam folder, wait a minute, then try again.</p>
+          <button type="button" className="btn btn-primary btn-block" onClick={onDone}>Back to sign-in</button>
+        </div>
+      ) : (
+        <div className="stack" style={{ gap: 12 }}>
+          {error && <div className="callout danger" role="alert"><AlertCircle /><span>{error}</span></div>}
+          <Field label="Admin email address" htmlFor="fp-e" hint="We’ll email a reset link to the Admin’s registered address. It works once, for 15 minutes.">
+            <input id="fp-e" type="email" className="input" autoComplete="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+          </Field>
+          <button className="btn btn-primary btn-block" disabled={busy || !email.trim()}>{busy && <span className="spinner" />} Email me a reset link</button>
+          <div className="forgot__staff">
+            <strong>Staff member?</strong>
+            <span>Staff passwords can’t be reset by email. Ask the Admin to reset yours (Administration → Staff → Reset password).</span>
           </div>
-        )}
-        {nextKey && <button type="button" className="btn btn-primary btn-block" disabled={!saved} onClick={onDone}>Back to sign-in</button>}
+        </div>
+      )}
     </form>
   );
 }

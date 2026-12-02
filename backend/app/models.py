@@ -85,7 +85,10 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("role IN ('ADMIN', 'STAFF')", name="users_role_check"),
+        CheckConstraint(r"email IS NULL OR email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'", name="users_email_format_check"),
         Index("idx_users_role", "role"),
+        Index("uq_users_email_active", text("lower(email)"), unique=True,
+              postgresql_where=text("email IS NOT NULL AND deleted_at IS NULL")),
     )
     id: Mapped[int] = pk()
     username: Mapped[str] = mapped_column(String(100), unique=True)
@@ -98,10 +101,12 @@ class User(Base):
     failed_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     locked_until: Mapped[datetime | None] = ts()
     last_login_at: Mapped[datetime | None] = ts()
-    # 23 Nov security patches (backend/sql/2026-11-23_security_patches.sql): forced change of temporary passwords, and
-    # the Admin's one-time recovery key for a forgotten password (scrypt hash only; the key itself is shown once).
+    # 23 Nov security patches (backend/sql/2026-11-23_security_patches.sql): forced change of temporary passwords.
     must_change_password: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
-    recovery_key_hash: Mapped[str | None] = mapped_column(Text)
+    # 2 Dec 2026 (backend/sql/2026-12-02_email_password_recovery.sql): the Admin's registered email. Password reset links
+    # go only to this address. Staff have none: the Admin resets Staff passwords. The old recovery_key_hash column is no
+    # longer mapped; 2026-12-02_remove_recovery_keys_AFTER_TESTING.sql drops it once email recovery has been tested.
+    email: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = created()
     updated_at: Mapped[datetime] = updated()
     deleted_at: Mapped[datetime | None] = ts()
@@ -131,6 +136,25 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = ts()
     last_activity_at: Mapped[datetime | None] = ts()
+
+
+class PasswordResetRequest(Base):
+    """Forgot-password requests (2 Dec 2026). One row per request, so requests can be rate limited per address and per
+    account. user_id/token_hash are empty when the email matched no Admin (nothing about the typed address is kept).
+    Only the SHA-256 of the emailed token is stored; a token works once, within PASSWORD_RESET_MINUTES. Rows older than
+    30 days are deleted."""
+    __tablename__ = "password_reset_requests"
+    __table_args__ = (
+        Index("idx_password_reset_requests_ip", "ip_address", "requested_at"),
+        Index("idx_password_reset_requests_user", "user_id", "requested_at"),
+    )
+    id: Mapped[int] = pk()
+    user_id: Mapped[int | None] = fk("users.id", ondelete="CASCADE")
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64))
+    requested_at: Mapped[datetime] = created()
+    expires_at: Mapped[datetime | None] = ts()
+    used_at: Mapped[datetime | None] = ts()
 
 
 class LoginAttempt(Base):

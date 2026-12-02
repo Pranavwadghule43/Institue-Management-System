@@ -7,9 +7,9 @@ What the 23 Nov security patches changed, and the steps that must be done outsid
 
 | ID | Change | Where |
 | --- | --- | --- |
-| SEC-03 | No hard lock. From the 5th wrong password each try waits longer: 30 s, 1, 2, 4, 8 min, at most 15 min. The 20-failures-per-address limit only stops names that already failed from that address, and a successful sign-in or recovery clears that name's earlier failures. | `backend/app/security.py` |
+| SEC-03 | No hard lock. From the 5th wrong password each try waits longer: 30 s, 1, 2, 4, 8 min, at most 15 min. The 20-failures-per-address limit only stops names that already failed from that address, and a successful sign-in or emailed-link reset clears that name's earlier failures. | `backend/app/security.py` |
 | SEC-04 | Not done by decision (23 Nov): sign-in stays password-only, no two-step code. | — |
-| Forgotten password | Every account gets a one-time recovery key, shown once after sign-in. Sign-in page → "Forgot password?" → username + key + new password; a new key is shown at once. It also works during a wait. No key: the Admin resets staff; server command for the Admin. | `security.py`, `pages/Login.tsx`, `pages/SecuritySetup.tsx`, `components/RecoveryKey.tsx` |
+| Forgotten password | 2 Dec 2026: recovery keys removed. Admin: sign-in page → "Forgot password?" → registered email → single-use link (15 min) by Gmail SMTP. Staff: the Admin resets them (own password confirmed). Server command as last resort. See `docs/EMAIL_PASSWORD_RECOVERY.md`. | `password_reset.py`, `mailer.py`, `routers/admin.py`, `pages/Login.tsx`, `pages/ResetPassword.tsx`, `components/RecoveryEmail.tsx` |
 | SEC-05 | New-staff and reset passwords are temporary: the person must choose their own before anything else works. | `security.py`, `routers/admin.py`, `pages/SecuritySetup.tsx` |
 | SEC-06 | Uploaded documents are encrypted on disk (Fernet, `DATA_ENC_KEY`; the old name `AADHAAR_ENC_KEY` is still read) and checked against their checksum when opened. Older plain files still open. | `routers/jobs.py` |
 | SEC-07 | Content-Security-Policy in the built `index.html`; `npm run preview` sends it as a header with the other security headers. | `frontend/vite.config.ts` |
@@ -88,17 +88,19 @@ kept off Supabase, and includes the documents folder.
 
 `pg_dump` must be the same or a newer major version than the server (set `PG_BIN` to its folder).
 
-## 6. Forgotten passwords (recovery keys for every account)
+## 6. Forgotten passwords (2 Dec 2026: email reset links; recovery keys removed)
 
-- Every account (Admin and Staff) gets a one-time **recovery key**, shown once right after sign-in: new staff see it
-  after choosing their own password; existing accounts see it once at their next sign-in. "I have saved it" must be
-  ticked to continue. Only a hash is stored.
-- Forgot the password: sign-in page → **Forgot password?** → username + recovery key + new password. The old key stops
-  working and a **new key is shown at once** (save it before going back to sign-in).
-- Lost the key too: staff ask the Admin (Staff → Reset password; this also cancels their old key, and a new one is shown
-  at their next sign-in). Admin: on the server, `python -m app.cli reset-password <username>`.
-- Account menu → **Recovery key** makes a new key at any time (the old one stops working).
-- The Staff list shows "No recovery key yet" for accounts that haven't signed in since.
+- **Admin:** sign-in page → **Forgot password?** → the Admin's registered email → a single-use reset link valid for 15
+  minutes, sent with Gmail SMTP (port 587, STARTTLS, Gmail App Password). Setting the new password signs out every
+  session. The answer is the same for every address (no account checking); 5 requests per address per 15 minutes; at
+  most 3 emails per account per hour. Only the SHA-256 of each token is stored.
+- The Admin sets the recovery email under Account menu → **Recovery email** (current password required; old and new
+  addresses are both told) and checks delivery with **Send test email**. On the server: `python -m app.cli set-admin-email`.
+- **Staff:** can't reset by email. Administration → Staff → **Reset password**: the Admin confirms with their own
+  password and generates or types a temporary password; the staff member must change it at the next sign-in; their
+  sessions end; the audit log records it (never the password).
+- Last resort on the server: `python -m app.cli reset-password <username>`.
+- Settings, deployment order and the Gmail App Password: `docs/EMAIL_PASSWORD_RECOVERY.md`.
 - Rename the `admin` username on the live database to something less guessable (SEC-03), since sign-in is password-only.
 
 ## 7. Regular checks
