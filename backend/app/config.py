@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     db_connect_timeout: int = Field(10, ge=2, le=60)     # seconds; passed to libpq as connect_timeout
     # CA file for sslmode=verify-full. Optional when DATABASE_URL already has sslrootcert=; when both are set they must match.
     db_sslrootcert: str | None = None
+    # Gate 5A T2 runtime identity: the ONE restricted role the API may run as. "ims_api" on Supabase; on cPanel
+    # PostgreSQL the account prefix is mandatory (e.g. knowit_ims_api). Only the name is configurable: every identity
+    # rule in app/db_identity.py applies unchanged to whatever role is named here.
+    db_runtime_role: str = Field("ims_api", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
 
     # Security seam (owned by the security developer; values must be agreed with them)
     session_hours: int = 12
@@ -173,6 +177,8 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("set FRONTEND_ORIGIN to the real https:// web address")
     if s.expose_docs:
         problems.append("EXPOSE_DOCS must be off in production")
+    if s.db_runtime_role == "postgres" or s.db_runtime_role.startswith("pg_"):
+        problems.append("DB_RUNTIME_ROLE must name the restricted runtime role, not a server or built-in role")
     if s.password_hash_n < 2**17:
         problems.append("PASSWORD_HASH_N must be at least 131072 in production")
     problems += database_tls_problems(s)

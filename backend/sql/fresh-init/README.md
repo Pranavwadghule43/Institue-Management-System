@@ -1,0 +1,14 @@
+# Fresh IMS database on cPanel PostgreSQL 13
+
+Run as the **owner** login (`knowit_ims_owner`), never as the runtime login, in this order:
+
+| File | What |
+|---|---|
+| `05_database_access.sql` (`-v runtime_role=knowit_ims_api`) | Only owner + runtime can connect; no PUBLIC CREATE in `public`, no TEMP. Stops with `IMS_FRESH_INIT_BLOCKED` if the PG13 default cannot be removed (needs `public` owned by the owner role; provider: `ALTER SCHEMA public OWNER TO knowit_ims_owner;`) |
+| `10_schema.sql` | 41 tables, constraints, indexes, 5 functions, 8 triggers, RLS: the live schema after Gate 5C (from the 27 Nov post-migration backup), PG13-compatible. Refuses a non-empty `public` |
+| `20_security.sql` | Generated from `../2026-11-23_lock_down_data_api.sql` for `knowit_ims_api` (regenerate with `_local/tmp/pg-fresh-init/build_fresh_init.py <role>`). Rights per table, 112 policies, self-check |
+| `30_master_data.sql` | Settings, account limits, course catalogue, expense categories, service catalogue; number sequences carried over (`-v number_sequences=reset` to restart at 0001) |
+| then `python -m app.cli seed` and `create-admin` | as the runtime role, with `DB_RUNTIME_ROLE=knowit_ims_api` |
+| `90_verify_READ_ONLY.sql` | facts + problems (must be 0 rows) |
+
+Full procedure, evidence and rollback: `_local/deployment/pgfresh-release-e5170dd-plus/CPANEL-PG13-FRESH-INIT-RUNBOOK.md`.

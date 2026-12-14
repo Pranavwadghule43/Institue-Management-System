@@ -42,7 +42,7 @@ if ENFORCE_IDENTITY:
     @event.listens_for(engine, "connect")
     def _verify_identity(dbapi_connection, record) -> None:
         try:
-            check_connection(dbapi_connection)
+            check_connection(dbapi_connection, settings.db_runtime_role)
         except DatabaseIdentityError as e:
             _identity.update(verified=False, problem=str(e))  # stop serving until a connection passes again
             log.error("%s", e)

@@ -7,6 +7,7 @@ password or complete connection string.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from collections.abc import Mapping
@@ -53,7 +54,12 @@ def hosts_of(url: str, environ: Mapping[str, str] | None = None) -> list[str]:
 
 def host_is_local(host: str) -> bool:
     h = host.strip().lower()
-    return h == "" or h.startswith("/") or h in LOOPBACK
+    if h == "" or h.startswith("/") or h in LOOPBACK:
+        return True
+    try:  # the whole loopback range, e.g. 127.0.0.200 where cPanel's PostgreSQL listens; never leaves this machine
+        return ipaddress.ip_address(h.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def remote_hosts(url: str, environ: Mapping[str, str] | None = None) -> list[str]:

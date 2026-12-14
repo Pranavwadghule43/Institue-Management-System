@@ -79,11 +79,14 @@ def main(argv: list[str]) -> None:
         elif argv[:1] == ["check-database-identity"]:
             # Gate 5A T2: opens ONE connection with the API's settings and applies the production identity check to it.
             from .db import engine
-            from .db_identity import RUNTIME_ROLE, DatabaseIdentityError, check_connection
+            from .config import settings
+            from .db_identity import DatabaseIdentityError, check_connection, connection_tls
+            role = settings.db_runtime_role
             try:
                 raw = engine.raw_connection()  # production: the engine's own connect check runs here
                 try:
-                    check_connection(raw.dbapi_connection)
+                    check_connection(raw.dbapi_connection, role)
+                    remote = connection_tls(raw.dbapi_connection)["remote"]
                 finally:
                     raw.close()
             except DatabaseIdentityError as e:
@@ -94,8 +97,8 @@ def main(argv: list[str]) -> None:
                 raise SystemExit(1)
             finally:
                 engine.dispose()
-            print(f"Database identity OK: restricted role {RUNTIME_ROLE}, no privileged attributes, memberships or ownership; "
-                  "TLS verify-full in use (remote database).")
+            print(f"Database identity OK: restricted role {role}, no privileged attributes, memberships or ownership; "
+                  + ("TLS verify-full in use (remote database)." if remote else "local database on this server (loopback / socket)."))
         else:
             print(__doc__)
 

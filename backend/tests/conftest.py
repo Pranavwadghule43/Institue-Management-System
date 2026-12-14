@@ -120,6 +120,10 @@ with engine.begin() as c:
     c.exec_driver_sql("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO anon, authenticated, service_role")
 with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
     API_ROLE = os.environ.get("IMS_TEST_API_ROLE") == "1"
+    if API_ROLE and c.exec_driver_sql("SHOW server_version_num").scalar() < "150000":
+        # PostgreSQL 13/14 (cPanel): PUBLIC may CREATE in schema public, which lock_down refuses. Production needs the
+        # hosting provider's fix (sql/fresh-init/05_database_access.sql); here the superuser test owner applies it.
+        c.exec_driver_sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     for name in ["2026-11-19_whatsapp_document_deliveries.sql", "2026-11-25_security_rate_limits.sql"] + ["2026-11-26_aadhaar_final_removal.sql", "2026-11-23_lock_down_data_api.sql"] * API_ROLE:
         migration = Path(__file__).resolve().parents[1] / "sql" / name
         if "aadhaar_final_removal" in name:
