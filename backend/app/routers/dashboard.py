@@ -149,7 +149,7 @@ def global_search(q: str = Query(min_length=2, max_length=100), db: Session = De
     if user.can("students.view"):
         rows = db.scalars(select(Student).options(joinedload(Student.course)).where(Student.deleted_at.is_(None), search_filter(q)).limit(5)).all()
         out["students"] = [{"code": s.student_code, "label": s.full_name, "sub": f"{s.student_code} · {s.course.code} · {s.mobile}"} for s in rows]
-        rows = db.scalars(select(Enquiry).where(or_(Enquiry.enquiry_code.ilike(pat), Enquiry.student_name.ilike(pat), Enquiry.mobile.like(like(digits)))).limit(5)).all()
+        rows = db.scalars(select(Enquiry).where(Enquiry.deleted_at.is_(None), or_(Enquiry.enquiry_code.ilike(pat), Enquiry.student_name.ilike(pat), Enquiry.mobile.like(like(digits)))).limit(5)).all()
         out["enquiries"] = [{"code": e.enquiry_code, "label": e.student_name, "sub": f"{e.enquiry_code} · {e.status}"} for e in rows]
     if user.can("customers.view"):
         rows = db.scalars(select(Customer).where(Customer.deleted_at.is_(None), or_(Customer.full_name.ilike(pat), Customer.customer_code.ilike(pat), Customer.mobile.like(like(digits)))).limit(5)).all()

@@ -85,7 +85,8 @@ def test_admission_rules(admin, course, enquiry):
 def test_capacity_is_a_warning_not_a_block(admin, course):
     warnings = []
     for i in range(3):
-        e = ok(admin.post("/enquiries", json={"student_name": f"S{i}", "mobile": f"98765432{i}0", "course_id": course["id"]}), 201)
+        e = ok(admin.post("/enquiries", json={"student_name": f"Student {'ABC'[i]}",  # Module 01: names are letters only
+                                               "mobile": f"98765432{i}0", "course_id": course["id"]}), 201)
         warnings.append(ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, full_name=f"Student {i}", mobile=f"98765000{i:02d}")), 201)["capacity_warning"])
     assert warnings == [False, False, True]  # capacity 2
 

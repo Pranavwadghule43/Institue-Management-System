@@ -69,6 +69,7 @@ CONSTRAINT_ERRORS = {
     "service_categories_name_key": ("CATEGORY_EXISTS", "A category with this name already exists."),
     "expense_categories_name_key": ("CATEGORY_EXISTS", "A category with this name already exists."),
     "services_service_code_key": ("SERVICE_CODE_EXISTS", "A service with this code already exists."),
+    "enquiries_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This enquiry was already submitted. Refresh the enquiry list."),
     "student_payments_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for another request."),
     "service_payments_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for another request."),
     "service_payments_bill_id_key": ("BILL_ALREADY_PAID", "This bill is already paid."),

@@ -29,7 +29,7 @@ def count_queries():
 
 def _enquiries(admin, course, n, start):
     for i in range(start, start + n):
-        ok(admin.post("/enquiries", json={"student_name": f"Perf Student {i}", "mobile": f"98765{i:05d}", "course_id": course["id"]}), 201)
+        ok(admin.post("/enquiries", json={"student_name": "Perf Student " + "".join(chr(65 + int(d)) for d in str(i)), "mobile": f"98765{i:05d}", "course_id": course["id"]}), 201)
 
 
 def test_signed_in_request_checks_session_and_permissions_in_one_query(admin):

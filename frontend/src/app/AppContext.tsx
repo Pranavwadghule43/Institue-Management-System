@@ -6,12 +6,12 @@ import type { Me, Role } from '../api/types';
 /* Permission catalog — mirrors the backend (app/security.py). Admin has all.
    UI hiding is convenience only; the API enforces every rule. */
 export const PERMISSIONS = [
-  { group: 'Students', items: [['students.view', 'View students and enquiries'], ['students.create', 'Create enquiries and admissions'], ['students.edit', 'Edit students'], ['students.delete', 'Archive students']] },
+  { group: 'Students', items: [['students.view', 'View students and enquiries'], ['students.create', 'Create enquiries and admissions'], ['students.edit', 'Edit students'], ['students.delete', 'Archive students'], ['enquiries.edit', 'Edit enquiries']] },
   { group: 'Academics', items: [['courses.manage', 'Manage courses'], ['batches.manage', 'Manage time slots']] },
   { group: 'Student Finance', items: [['fees.view', 'View fees'], ['fees.collect', 'Collect fees'], ['receipts.view_print', 'Print receipts'], ['reminders.view', 'Fee reminders']] },
   { group: 'Services', items: [['customers.view', 'View customers'], ['customers.manage', 'Manage customers'], ['service_jobs.view', 'View jobs'], ['service_jobs.create', 'Create jobs'], ['service_jobs.update', 'Update jobs'], ['service_jobs.assign', 'Assign staff'], ['service_jobs.status', 'Change job status'], ['service_documents.upload', 'Upload documents'], ['service_documents.view_sensitive', 'View sensitive documents'], ['service_documents.delete', 'Delete documents'], ['service_bill.create', 'Create service bills']] },
   { group: 'Expenses & Reports', items: [['expenses.view', 'View expenses'], ['expenses.create', 'Add expenses'], ['expenses.edit_delete', 'Edit / delete expenses'], ['reports.view', 'View reports'], ['audit.view', 'View audit log']] },
-  { group: 'Admin only', items: [['payments.delete_or_reverse', 'Reverse payments'], ['service_master.manage', 'Service master'], ['service_bill.rate_override', 'Override bill rate'], ['service_bill.edit_after_payment', 'Edit paid bills'], ['service_bill.cancel', 'Cancel bills'], ['staff.manage', 'Manage staff'], ['permissions.manage', 'Manage permissions'], ['backup.create', 'Create backup'], ['backup.restore', 'Restore backup'], ['settings.manage', 'Settings']] },
+  { group: 'Admin only', items: [['payments.delete_or_reverse', 'Reverse payments'], ['enquiries.delete', 'Delete enquiries'], ['service_master.manage', 'Service master'], ['service_bill.rate_override', 'Override bill rate'], ['service_bill.edit_after_payment', 'Edit paid bills'], ['service_bill.cancel', 'Cancel bills'], ['staff.manage', 'Manage staff'], ['permissions.manage', 'Manage permissions'], ['backup.create', 'Create backup'], ['backup.restore', 'Restore backup'], ['settings.manage', 'Settings']] },
 ] as const;
 
 export const ADMIN_ONLY = new Set<string>(PERMISSIONS.find((g) => g.group === 'Admin only')!.items.map((i) => i[0]));

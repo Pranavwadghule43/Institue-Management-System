@@ -267,8 +267,15 @@ class Enquiry(Base):
     __tablename__ = "enquiries"
     __table_args__ = (
         CheckConstraint("status IN ('New', 'Pending', 'Follow-Up', 'Converted')", name="enquiries_status_check"),
+        # Module 01 (Dec 2026), sql/2026-12-14_enquiry_module_01.sql
+        CheckConstraint("title IS NULL OR title IN ('Mr.', 'Mrs.', 'Miss')", name="enquiries_title_check"),
+        CheckConstraint("(deleted_at IS NULL AND deleted_by IS NULL AND delete_reason IS NULL) OR "
+                        "(deleted_at IS NOT NULL AND deleted_by IS NOT NULL AND length(btrim(delete_reason)) >= 5)",
+                        name="enquiries_soft_delete_check"),
         Index("idx_enquiries_status_created", "status", "created_at"),
         Index("idx_enquiries_mobile", "mobile"),
+        Index("idx_enquiries_parent_mobile", "parent_mobile"),
+        Index("idx_enquiries_course_created", "course_id", "created_at"),
     )
     id: Mapped[int] = pk()
     enquiry_code: Mapped[str] = mapped_column(String(40), unique=True)
@@ -277,7 +284,7 @@ class Enquiry(Base):
     mobile: Mapped[str] = mapped_column(String(20))
     email: Mapped[str | None] = mapped_column(String(255))
     address: Mapped[str | None] = mapped_column(Text)
-    reference: Mapped[str | None] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(Text)  # "Enquiry source" since Module 01 (predefined label or custom text)
     # IMS does not collect or store Aadhaar (26 Nov 2026). The old Aadhaar columns are dropped by
     # backend/sql/2026-11-26_aadhaar_final_removal.sql; nothing here may reintroduce them (tests/test_aadhaar_final.py).
     course_id: Mapped[int | None] = fk("courses.id")
@@ -287,6 +294,17 @@ class Enquiry(Base):
     created_by: Mapped[int | None] = fk("users.id")
     created_at: Mapped[datetime] = created()
     updated_at: Mapped[datetime] = updated()
+    # Module 01 (Dec 2026): all nullable, so enquiries saved before the release keep working unchanged.
+    title: Mapped[str | None] = mapped_column(String(10))
+    gender: Mapped[str | None] = mapped_column(String(40))
+    parent_mobile: Mapped[str | None] = mapped_column(String(20))  # parent / relative WhatsApp number
+    education_qualification: Mapped[str | None] = mapped_column(String(200))
+    next_follow_up_date: Mapped[date | None] = mapped_column(Date)
+    remark: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True)
+    deleted_at: Mapped[datetime | None] = ts()  # soft delete (Admin only); the row and its history stay
+    deleted_by: Mapped[int | None] = fk("users.id")
+    delete_reason: Mapped[str | None] = mapped_column(Text)
 
     course: Mapped[Course | None] = relationship()
     subtypes: Mapped[list[CourseSubtype]] = relationship(secondary="enquiry_course_subtypes", order_by="CourseSubtype.id")

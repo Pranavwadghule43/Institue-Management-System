@@ -22,6 +22,12 @@
   width: 200mm;
   min-height: 136mm;
 }
+/* Module 01: list exports (enquiries) as A4 landscape PDF pages. */
+.doc--a4l {
+  width: 287mm;
+  min-height: 196mm;
+  border: 0;
+}
 .doc--bill {
   width: 140mm;
   min-height: 200mm;

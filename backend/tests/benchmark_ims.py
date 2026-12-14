@@ -25,7 +25,7 @@ def test_benchmark(admin, client, course, student, catalog, job):
     enquiries = []
     for n in range(37):
         row = ok(admin.post("/enquiries", json={
-            "student_name": f"Benchmark Student {n}", "mobile": str(9000000000 + n), "course_id": course["id"],
+            "student_name": "Benchmark Student " + "".join(chr(65 + int(d)) for d in str(n)), "mobile": str(9000000000 + n), "course_id": course["id"],
         }), 201)
         payload = admission_body(course, full_name=f"Benchmark Student {n}", mobile=str(9000000000 + n))
         if n < 25:

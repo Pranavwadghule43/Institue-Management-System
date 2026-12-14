@@ -168,7 +168,8 @@ def duplicate_admissions(db: Session, mobile: str, course_id: int) -> list[dict]
 
 
 def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, idempotency_key: str | None = None) -> dict:
-    e = db.scalars(select(Enquiry).where(Enquiry.enquiry_code == enquiry_code).with_for_update()).first()
+    # Module 01: a soft-deleted enquiry can't be admitted (the row lock re-checks deleted_at against a concurrent delete).
+    e = db.scalars(select(Enquiry).where(Enquiry.enquiry_code == enquiry_code, Enquiry.deleted_at.is_(None)).with_for_update()).first()
     if e is None:
         raise not_found("enquiry")
     if idempotency_key:  # QA-07: a retried admission (same key) returns the original instead of "already converted"

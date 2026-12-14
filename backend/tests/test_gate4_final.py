@@ -239,7 +239,7 @@ def test_no_warning_for_a_new_student_or_another_course(admin, course):
 
 
 def test_concurrent_admissions_from_different_enquiries_see_each_other(admin, course):
-    codes = [enquiry(admin, course, name=f"Twin {i}") for i in range(3)]
+    codes = [enquiry(admin, course, name=f"Twin {'ABC'[i]}") for i in range(3)]
     with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(lambda c: admin.post(f"/enquiries/{c}/convert", json=admission_body(course)), codes))
     status = sorted(r.status_code for r in results)

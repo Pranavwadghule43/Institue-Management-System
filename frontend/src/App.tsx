@@ -12,6 +12,7 @@ const Admission = lazy(() => import('./pages/students/Admission'));
 const EnquiryDashboard = lazy(() => import('./pages/students/Enquiries').then((m) => ({ default: m.EnquiryDashboard })));
 const EnquiryDetail = lazy(() => import('./pages/students/Enquiries').then((m) => ({ default: m.EnquiryDetail })));
 const NewEnquiry = lazy(() => import('./pages/students/Enquiries').then((m) => ({ default: m.NewEnquiry })));
+const EditEnquiry = lazy(() => import('./pages/students/Enquiries').then((m) => ({ default: m.EditEnquiry })));
 const StudentProfile = lazy(() => import('./pages/students/StudentProfile'));
 const Courses = lazy(() => import('./pages/academics/Academics').then((m) => ({ default: m.Courses })));
 const FeeCollection = lazy(() => import('./pages/fees/FeeCollection'));
@@ -78,6 +79,7 @@ export default function App() {
             <Route path="enquiries" element={<Guard perm="students.view"><EnquiryDashboard /></Guard>} />
             <Route path="enquiries/new" element={<Guard perm="students.create"><NewEnquiry /></Guard>} />
             <Route path="enquiries/:id" element={<Guard perm="students.view"><EnquiryDetail /></Guard>} />
+            <Route path="enquiries/:id/edit" element={<Guard perm="enquiries.edit"><EditEnquiry /></Guard>} />
             <Route path="students/:id" element={<Guard perm="students.view"><StudentProfile /></Guard>} />
             <Route path="academics/courses" element={<Guard perm="courses.manage"><Courses /></Guard>} />
             <Route path="academics/batches" element={<Navigate to="/academics/courses" replace />} />

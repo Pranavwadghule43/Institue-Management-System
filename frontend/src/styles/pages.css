@@ -2442,3 +2442,21 @@ html[data-theme='dark'] .signin__logo {
 .access-list .no {
   color: var(--ink-3);
 }
+
+/* Module 01: enquiry list filters */
+.enquiry-filters__date {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted, inherit);
+}
+.enquiry-filters__date .input {
+  width: auto;
+}
+.enquiry-actions {
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}

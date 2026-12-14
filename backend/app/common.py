@@ -1,6 +1,7 @@
 """Shared helpers: request models, validators, money, time, pagination, audit, numbering."""
 import re
 import calendar
+import unicodedata
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -60,6 +61,50 @@ def _email(v):
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", v):
         raise ValueError("Enter a valid email address")
     return v
+
+
+# Module 01 (Dec 2026): person names. Letters of any script (English and Marathi/Devanagari, incl. its vowel signs and
+# virama, which are combining marks), single spaces, and the name punctuation . ' ’ -. Digits (any script), emoji and other
+# symbols are refused. ZWJ/ZWNJ are allowed because Marathi spellings use them (e.g. the eyelash "र्‍"). Shared contract:
+# the same rule is mirrored in frontend/src/lib/validation.ts (isPersonName); Online Services (customer names) can adopt
+# it through PersonName without changes here.
+NAME_PUNCTUATION = frozenset(" .'\u2019-")
+NAME_JOINERS = frozenset("\u200c\u200d")
+NAME_INVALID = "Use letters only (English or Marathi). Digits, emoji and symbols are not allowed."
+
+
+def _person_name(v):
+    if not isinstance(v, str):
+        raise ValueError("Enter a name")
+    v = re.sub(r"\s+", " ", unicodedata.normalize("NFC", v)).strip()
+    if not v:
+        raise ValueError("Enter a name")
+    if not any(unicodedata.category(ch).startswith("L") for ch in v):
+        raise ValueError(NAME_INVALID)
+    for ch in v:
+        cat = unicodedata.category(ch)
+        if not (cat[0] in "LM" or ch in NAME_PUNCTUATION or ch in NAME_JOINERS):
+            raise ValueError(NAME_INVALID)
+    return v
+
+
+def _option_text(v):
+    """Free text for a dropdown's "Other" value (qualification, enquiry source): letters, digits, spaces, basic punctuation."""
+    v = re.sub(r"\s+", " ", unicodedata.normalize("NFC", v)).strip()
+    for ch in v:
+        cat = unicodedata.category(ch)
+        if not (cat[0] in "LMN" or ch in " .,'\u2019()&/+-:" or ch in NAME_JOINERS):
+            raise ValueError("Use letters, digits, spaces and . , ' ( ) & / + - only")
+    return v
+
+
+def PersonName(max_length: int):
+    return Annotated[str, BeforeValidator(_person_name), StringConstraints(max_length=max_length)]
+
+
+def OptOptionText(max_length: int):
+    return Annotated[Annotated[str, AfterValidator(_option_text), StringConstraints(strip_whitespace=True, max_length=max_length)] | None,
+                     BeforeValidator(_blank_none)]
 
 
 Mobile = Annotated[str, BeforeValidator(_mobile)]

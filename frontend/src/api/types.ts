@@ -28,11 +28,26 @@ export interface TimeSlot {
 }
 
 export interface Enquiry {
-  code: string; student_name: string; guardian_name: string | null; mobile: string; email: string | null; address: string | null;
-  reference: string | null; course: { id: number; code: string; name: string } | null;
+  code: string; title: 'Mr.' | 'Mrs.' | 'Miss' | null; student_name: string; gender: 'Male' | 'Female' | null;
+  /** No longer collected (Module 01); older enquiries may still have a value. */
+  guardian_name: string | null; mobile: string; parent_mobile: string | null;
+  /** No longer collected (Module 01); older enquiries may still have a value. */
+  email: string | null; address: string | null;
+  education_qualification: string | null; source: string | null; source_kind: string | null;
+  /** Older name of `source`. */
+  reference: string | null;
+  next_follow_up_date: string | null; remark: string | null; enquiry_date: string;
+  course: { id: number; code: string; name: string } | null;
   course_subtype: { id: number; name: string } | null; course_subtypes: { id: number; name: string }[]; status: EnquiryStatus; handling_staff: Ref | null; created_by: Ref | null;
-  student_code: string | null; created_at: string; updated_at: string;
+  student_code: string | null; created_at: string; updated_at: string; replayed?: boolean;
 }
+/** Body of POST /enquiries and PATCH /enquiries/{code} (PATCH: only the changed fields). */
+export interface EnquiryInput {
+  title?: 'Mr.' | 'Mrs.' | 'Miss' | null; student_name?: string; gender?: 'Male' | 'Female' | null; mobile?: string; parent_mobile?: string | null;
+  education_qualification?: string | null; source?: string | null; course_id?: number | null; course_subtype_ids?: number[];
+  next_follow_up_date?: string | null; status?: Exclude<EnquiryStatus, 'Converted'>; remark?: string | null; address?: string | null;
+}
+export interface EnquiryExport { columns: string[]; items: Enquiry[]; total: number; filters: Record<string, string | number>; generated_at: string; generated_by: string }
 export interface EnquiryActivity { at: string; by: Ref | null; action: string; old_status: string | null; status: string; note: string | null }
 
 export interface StudentRow {
