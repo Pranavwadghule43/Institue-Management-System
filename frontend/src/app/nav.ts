@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 
 export interface NavLeaf { label: string; to: string; perm?: string }
-export interface NavNode { label: string; icon: LucideIcon; to?: string; perm?: string; children?: NavLeaf[]; badge?: 'reminders' | 'jobs' }
+export interface NavNode { label: string; icon: LucideIcon; to?: string; perm?: string; children?: NavLeaf[]; badge?: 'reminders' | 'jobs' | 'followups' }
 export interface NavSection { label: string; items: NavNode[] }
 
 /* Mirrors the Information Architecture in 07_UI_UX_DESIGN_SPECIFICATION */
@@ -17,11 +17,13 @@ export const NAV: NavSection[] = [
     label: 'Institute',
     items: [
       {
-        label: 'Admission Desk', icon: Users, perm: 'students.view',
+        label: 'Admission Desk', icon: Users, perm: 'students.view', badge: 'followups',
         children: [
           { label: 'Student List', to: '/students' },
           { label: 'Enquiry Dashboard', to: '/enquiries' },
           { label: 'New Enquiry', to: '/enquiries/new', perm: 'students.create' },
+          { label: 'Enquiry Reports', to: '/enquiries/reports', perm: 'reports.view' },
+          { label: 'WhatsApp Templates', to: '/enquiries/templates', perm: 'templates.manage' },
         ],
       },
       {

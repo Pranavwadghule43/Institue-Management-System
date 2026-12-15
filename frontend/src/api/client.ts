@@ -80,6 +80,9 @@ export async function api<T>(path: string, opts: Opts = {}): Promise<T> {
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
+/** A file behind sign-in (e.g. a template picture), to show or share on this device. */
+export const apiBlob = async (path: string): Promise<Blob> => (await request(path)).blob();
+
 /** Authenticated file download (Excel exports, documents). */
 export async function download(path: string, query?: Query, open = false) {
   const res = await request(path, { query });

@@ -2,7 +2,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import {
   AlertCircle, Bell, Briefcase, ChevronRight, CornerDownLeft, FileText, KeyRound, LogOut, Menu as MenuIcon,
-  Moon, PanelLeftClose, PanelLeftOpen, ReceiptText, Search, Sun, UserRound, Users,
+  Moon, PanelLeftClose, PanelLeftOpen, PhoneCall, ReceiptText, Search, Sun, UserRound, Users,
 } from 'lucide-react';
 import logoReverse from '../assets/logo-reverse.png';
 import markReverse from '../assets/mark-reverse.png';
@@ -87,7 +87,7 @@ export function AppShell() {
 function Sidebar() {
   const { can } = useApp();
   const loc = useLocation();
-  const { data: counts } = useQuery<{ fee_reminders: number | null; open_jobs: number | null }>('/meta/sidebar');
+  const { data: counts } = useQuery<{ fee_reminders: number | null; open_jobs: number | null; enquiry_followups: number | null }>('/meta/sidebar');
 
   const visible = (n: NavNode) => (!n.perm || can(n.perm)) && (!n.children || n.children.some((c) => !c.perm || can(c.perm)));
 
@@ -106,7 +106,7 @@ function Sidebar() {
               <div className="nav-section__label">{sec.label}</div>
               {items.map((n) =>
                 n.children ? (
-                  <NavGroup key={n.label} node={n} pathname={loc.pathname} badge={n.badge === 'reminders' ? counts?.fee_reminders ?? undefined : n.badge === 'jobs' ? counts?.open_jobs ?? undefined : undefined} />
+                  <NavGroup key={n.label} node={n} pathname={loc.pathname} badge={n.badge === 'reminders' ? counts?.fee_reminders ?? undefined : n.badge === 'jobs' ? counts?.open_jobs ?? undefined : n.badge === 'followups' ? counts?.enquiry_followups ?? undefined : undefined} />
                 ) : (
                   <NavLink key={n.label} to={n.to!} end className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`} data-tip={n.label}>
                     <n.icon />
@@ -163,16 +163,25 @@ function NavGroup({ node, pathname, badge }: { node: NavNode; pathname: string; 
 
 /* ------------------------------ Topbar ------------------------------ */
 
-interface Notes { overdue_fees: number | null; urgent_jobs: number | null; unpaid_bills: number | null; recent_activity: AuditItem[] }
+const NOTES_EVERY_MS = 5 * 60_000;
+interface Notes { followups_today: number | null; followups_overdue: number | null; overdue_fees: number | null; urgent_jobs: number | null; unpaid_bills: number | null; recent_activity: AuditItem[] }
 
 function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void; collapsed: boolean; onSearch: () => void }) {
   const { user, role, theme, toggleTheme, signOut } = useApp();
   const nav = useNavigate();
-  const { data: notes } = useQuery<Notes>('/meta/notifications');
+  // Follow-up reminders: the bell asks again every 5 minutes, so a page left open also shows a new day's follow-ups.
+  const [tick, setTick] = useState(0);
+  const { data: latest } = useQuery<Notes>('/meta/notifications', tick ? { refresh: tick } : undefined);
+  const [notes, setNotes] = useState<Notes>();
+  useEffect(() => { if (latest) setNotes(latest); }, [latest]);
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) setTick((t) => t + 1); }, NOTES_EVERY_MS);
+    return () => clearInterval(timer);
+  }, []);
   const [pw, setPw] = useState(false);
   const [rk, setRk] = useState(false);
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
-  const attention = (notes?.overdue_fees ?? 0) + (notes?.urgent_jobs ?? 0);
+  const attention = (notes?.followups_today ?? 0) + (notes?.followups_overdue ?? 0) + (notes?.overdue_fees ?? 0) + (notes?.urgent_jobs ?? 0);
 
   return (
     <header className="topbar no-print">
@@ -203,6 +212,24 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
         >
           <div style={{ width: 320 }}>
             <div className="menu__label">Needs attention</div>
+            {!!notes?.followups_overdue && (
+              <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+                <PhoneCall style={{ color: 'var(--danger-500)' }} />
+                <span>
+                  <strong style={{ fontWeight: 600 }}>{notes.followups_overdue} enquiry follow-up{notes.followups_overdue === 1 ? ' is' : 's are'} overdue</strong>
+                  <br />
+                  <small className="muted">Contact them and record the follow-up</small>
+                </span>
+              </button>
+            )}
+            {!!notes?.followups_today && (
+              <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_today')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+                <PhoneCall style={{ color: 'var(--accent-500)' }} />
+                <span>
+                  <strong style={{ fontWeight: 600 }}>{notes.followups_today} enquiry follow-up{notes.followups_today === 1 ? '' : 's'} for today</strong>
+                </span>
+              </button>
+            )}
             {notes?.overdue_fees !== null && notes?.overdue_fees !== undefined && (
               <button className="menu__item" onClick={() => nav('/fees/reminders?tab=overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
                 <AlertCircle style={{ color: 'var(--danger-500)' }} />

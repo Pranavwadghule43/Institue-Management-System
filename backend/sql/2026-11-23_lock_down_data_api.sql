@@ -120,6 +120,8 @@ INSERT INTO ims_api_rights VALUES
   -- expenses
   ('expense_categories',          'siu',  NULL),
   ('expenses',                    'siu',  NULL);   -- removal is a soft delete
+-- Module 02 (2026-12-15_enquiry_module_02.sql): listed only once that table exists, so this file still runs before it.
+INSERT INTO ims_api_rights SELECT 'message_templates', 'siu', NULL WHERE to_regclass('public.message_templates') IS NOT NULL;
 
 DO $grants$
 DECLARE r record; s record; missing text; extra text;

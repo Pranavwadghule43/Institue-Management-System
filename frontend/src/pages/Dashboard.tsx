@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowDownRight, ArrowUpRight, BarChart3, Briefcase, IndianRupee, MessageCircle, ShieldCheck, Table2 } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, BarChart3, Briefcase, IndianRupee, MessageCircle, Plus, ShieldCheck, Table2 } from 'lucide-react';
 import { useApp } from '../app/AppContext';
 import { BarChart, Legend, type Series } from '../components/BarChart';
+import { EnquiryPanel } from '../components/EnquiryCards';
 import { LoadError, Panel, Person, Segmented, SkeletonRows } from '../components/ui';
 import { useQuery } from '../api/client';
 import type { AuditItem, DayTotals, Followup, JobStatus, SeriesRow } from '../api/types';
@@ -14,14 +15,6 @@ const SERIES: Series[] = [
   { key: 'fees', name: 'Student fees', color: 'var(--series-1)' },
   { key: 'services', name: 'Service income', color: 'var(--series-2)' },
 ];
-
-const STATUS_COLORS: Record<JobStatus, string> = {
-  Pending: 'var(--warning-500)',
-  'In Process': 'var(--info-500)',
-  'On Hold': 'var(--hold-700)',
-  Completed: 'var(--success-500)',
-  Cancelled: 'var(--danger-500)',
-};
 
 interface AdminDash {
   kpis: { total_students: number; active_students: number; admissions_today: number; pending_fees: string; fee_collection_today: string; service_income_today: string; expenses_today: string; net_income_today: string };
@@ -58,7 +51,6 @@ function AdminDashboard() {
   const today = k.comparisons.today;
   const yesterday = k.comparisons.yesterday;
   const sumOf = (key: 'fees' | 'services' | 'expenses') => k.trend.reduce((t, d) => t + n(d[key]), 0);
-  const totalJobs = Object.values(k.service_status_counts).reduce((a, b) => a + b, 0);
 
   return (
     <>
@@ -74,7 +66,10 @@ function AdminDashboard() {
             <Link to="/services/jobs">{k.service_status_counts.Pending + k.service_status_counts['In Process']} open service jobs</Link>
           </p>
         </div>
-        <Link className="btn btn-secondary" to="/finance/daily-cash">Today’s day book</Link>
+        <div className="row">
+          <Link className="btn btn-secondary" to="/finance/daily-cash">Today’s day book</Link>
+          {can('students.create') && <Link className="btn btn-primary" to="/enquiries/new"><Plus /> New enquiry</Link>}
+        </div>
       </div>
 
       <section className="ledger" aria-label="Today at a glance">
@@ -136,21 +131,7 @@ function AdminDashboard() {
           )}
         </Panel>
 
-        <Panel title="Service desk" sub={`${totalJobs} jobs in total`} actions={<Link to="/services/jobs" className="btn btn-ghost btn-sm">Open board</Link>}>
-          <div className="statusbar" aria-hidden>
-            {(Object.keys(k.service_status_counts) as JobStatus[]).map((st) => <span key={st} style={{ flex: k.service_status_counts[st], background: STATUS_COLORS[st] }} />)}
-          </div>
-          <div className="status-list">
-            {(Object.keys(k.service_status_counts) as JobStatus[]).map((st) => (
-              <Link key={st} to={`/services/jobs?status=${encodeURIComponent(st)}`} className="status-row"><span className="sq" style={{ background: STATUS_COLORS[st] }} />{st}<strong>{k.service_status_counts[st]}</strong></Link>
-            ))}
-          </div>
-          <div className="mini-stats">
-            <div><span>Completed today</span><strong>{k.service_desk.completed_today}</strong></div>
-            <div><span>Unpaid bills</span><strong>{k.service_desk.unpaid_bills}</strong></div>
-            <div><span>Pending amount</span><strong>{money(k.service_desk.pending_amount)}</strong></div>
-          </div>
-        </Panel>
+        <EnquiryPanel />
       </div>
 
       <div className="dash-grid even">

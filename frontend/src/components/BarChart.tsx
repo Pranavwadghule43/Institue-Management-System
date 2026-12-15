@@ -12,7 +12,8 @@ function topRounded(x: number, y: number, w: number, h: number, r: number) {
 }
 
 /** Round axis: step from {1, 2, 5}×10ⁿ so labels read ₹10K, ₹20K… never ₹6.3K */
-const niceScale = (v: number) => {
+const niceScale = (v: number, whole = false) => {
+  if (whole && v < 4) return { max: 4, ticks: [0, 1, 2, 3, 4] };
   if (v <= 0) return { max: 1000, ticks: [0, 250, 500, 750, 1000] };
   const rough = v / 4;
   const p = Math.pow(10, Math.floor(Math.log10(rough)));
@@ -21,7 +22,9 @@ const niceScale = (v: number) => {
   return { max: n * step, ticks: Array.from({ length: n + 1 }, (_, i) => i * step) };
 };
 
-export function BarChart({ data, series, mode = 'stacked', height = 260, ariaLabel }: { data: Datum[]; series: Series[]; mode?: 'stacked' | 'grouped'; height?: number; ariaLabel: string }) {
+export function BarChart({ data, series, mode = 'stacked', height = 260, ariaLabel, format, whole }: { data: Datum[]; series: Series[]; mode?: 'stacked' | 'grouped'; height?: number; ariaLabel: string;
+  /** Default: rupees. Give a formatter (and whole for counts) for other units. */
+  format?: (v: number) => string; whole?: boolean }) {
   const wrap = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(640);
   const [hover, setHover] = useState<number | null>(null);
@@ -38,7 +41,7 @@ export function BarChart({ data, series, mode = 'stacked', height = 260, ariaLab
   const iw = w - pad.l - pad.r;
   const ih = height - pad.t - pad.b;
   const totals = data.map((d) => (mode === 'stacked' ? series.reduce((s, x) => s + (d.values[x.key] ?? 0), 0) : Math.max(...series.map((x) => d.values[x.key] ?? 0))));
-  const { max, ticks } = niceScale(Math.max(...totals) * 1.05);
+  const { max, ticks } = niceScale(Math.max(...totals) * 1.05, whole);
   const band = iw / data.length;
   const barW = Math.min(mode === 'stacked' ? 30 : 18, band * (mode === 'stacked' ? 0.58 : 0.34));
   const y = (v: number) => pad.t + ih - (v / max) * ih;
@@ -51,7 +54,7 @@ export function BarChart({ data, series, mode = 'stacked', height = 260, ariaLab
           <g key={i}>
             <line x1={pad.l} x2={w - pad.r} y1={y(t)} y2={y(t)} stroke="var(--chart-grid)" strokeDasharray={i === 0 ? undefined : '3 4'} />
             <text x={pad.l - 10} y={y(t) + 4} textAnchor="end" fontSize="11" fill="var(--ink-3)" className="num">
-              {moneyShort(t)}
+              {format ? format(t) : moneyShort(t)}
             </text>
           </g>
         ))}
@@ -104,14 +107,14 @@ export function BarChart({ data, series, mode = 'stacked', height = 260, ariaLab
             <div key={s.key} className="chart-tip__row">
               <span className="sw" style={{ background: s.color }} />
               <span>{s.name}</span>
-              <strong className="num">{money(data[hover].values[s.key] ?? 0)}</strong>
+              <strong className="num">{(format ?? money)(data[hover].values[s.key] ?? 0)}</strong>
             </div>
           ))}
           {mode === 'stacked' && (
             <div className="chart-tip__row total">
               <span />
               <span>Total</span>
-              <strong className="num">{money(totals[hover])}</strong>
+              <strong className="num">{(format ?? money)(totals[hover])}</strong>
             </div>
           )}
         </div>

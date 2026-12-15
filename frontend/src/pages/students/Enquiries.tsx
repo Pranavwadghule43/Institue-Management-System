@@ -1,45 +1,60 @@
 import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { CheckCircle2, Eye, FileDown, FileSpreadsheet, Pencil, Plus, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { BarChart3, CheckCircle2, FileDown, FileSpreadsheet, MessageCircle, Pencil, Phone, PhoneCall, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
-import { Confirm, Empty, Field, LoadError, PageHeader, Pagination, Panel, SkeletonRows, pager, useDebounced, usePage } from '../../components/ui';
+import { Badge, Empty, Field, LoadError, PageHeader, Pagination, Panel, SkeletonRows, Tabs, pager, usePage } from '../../components/ui';
 import { api, download, newKey, useQuery, write, type Page } from '../../api/client';
-import type { Course, Enquiry, EnquiryActivity, EnquiryExport, EnquiryInput, EnquiryStatus } from '../../api/types';
+import type { Course, Enquiry, EnquiryActivity, EnquiryExport, EnquiryInput, EnquirySummary, EnquiryView } from '../../api/types';
+import { QuickStatus, RowActions, isOpen, useEnquiryDialogs } from '../../components/EnquiryActions';
+import { EnquiryCards } from '../../components/EnquiryCards';
+import { EnquiryFilterBar, useEnquiryFilters } from '../../components/EnquiryFilters';
 import { SubtypeChecks } from '../../components/SubtypeChecks';
 import { date, dateTime, iso } from '../../lib/format';
 import {
-  EDUCATION_OPTIONS, GENDER_BY_TITLE, OPEN_STATUSES, OTHER, SOURCE_OPTIONS, STATUSES, TITLES, changes, joinOption, optionLabel, splitOption,
+  EDUCATION_OPTIONS, GENDER_BY_TITLE, OPEN_STATUSES, OTHER, SOURCE_OPTIONS, TITLES, VIEW_LABELS, changes, joinOption, optionLabel, splitOption,
   type Gender, type Title,
 } from '../../lib/enquiry';
 import { cleanName, mobileError, nameError, normalizeMobile, otherError } from '../../lib/validation';
 import NotFound from '../NotFound';
 
-interface Summary { total: number; by_status: Record<EnquiryStatus, number>; confirmed_admissions: number; by_staff: { staff_id: number; name: string; count: number }[] }
 type OpenStatus = (typeof OPEN_STATUSES)[number];
 
 /* ------------------------------------------------------------------ list */
 
-const NO_FILTERS = { status: '' as EnquiryStatus | '', query: '', from: '', to: '', course: '', source: '' };
+/** Follow-up date with what it means today. The state comes from the server (India time). */
+export function FollowUpDate({ e }: { e: Enquiry }) {
+  if (!e.next_follow_up_date || !isOpen(e)) return <span className="muted">—</span>;
+  return <div className="enq-due">{date(e.next_follow_up_date)}
+    {e.follow_up_state === 'overdue' ? <Badge tone="danger">{e.overdue_days} day{e.overdue_days === 1 ? '' : 's'} overdue</Badge> : e.follow_up_state === 'today' ? <Badge tone="accent">Today</Badge> : null}
+  </div>;
+}
+
+const FOLLOW_UP_TABS: EnquiryView[] = ['follow_up_overdue', 'follow_up_today', 'follow_up_upcoming', 'follow_up_none'];
 
 export function EnquiryDashboard() {
   const { can, toast } = useApp();
-  const [f, setF] = useState(NO_FILTERS);
-  const set = (k: keyof typeof NO_FILTERS, v: string) => setF((x) => ({ ...x, [k]: v }));
-  const q = useDebounced(f.query);
-  const rangeError = f.from && f.to && f.to < f.from ? 'The end date can’t be before the start date.' : '';
-  const filters = { status: f.status, q, created_from: f.from, created_to: rangeError ? '' : f.to, course_id: f.course, source: f.source };
-  const [page, setPage] = usePage([f.status, q, f.from, f.to, f.course, f.source]);
-  const { data: sum } = useQuery<Summary>('/enquiries/summary');
+  const { pathname, search } = useLocation();
+  const filters = useEnquiryFilters();
+  const { query, view, filtered, clear } = filters;
+  const [page, setPage] = usePage([JSON.stringify(query)]);
+  // The cards use the same filters as the list (all but the card itself), so a card always shows what it opens.
+  const { data: sum } = useQuery<EnquirySummary>('/enquiries/summary', { ...query, view: '' });
   const { data: courses } = useQuery<Course[]>('/courses');
-  const { data, error, loading, reload } = useQuery<Page<Enquiry>>('/enquiries', { ...filters, page, page_size: 20 });
+  const { data, error, loading, reload } = useQuery<Page<Enquiry>>('/enquiries', { ...query, page, page_size: 20 });
   const [exporting, setExporting] = useState<'' | 'xlsx' | 'pdf'>('');
+  const [selected, setSelected] = useState<Enquiry>();
+  const dialogs = useEnquiryDialogs(selected);
   const canExport = can('students.view') && can('reports.view');
-  const filtered = Object.values(f).some(Boolean);
+  const toView = (v: EnquiryView) => {
+    const p = new URLSearchParams(search);
+    p.set('view', v);
+    return `${pathname}?${p}`;
+  };
 
   const exportXlsx = async () => {
     setExporting('xlsx');
     try {
-      await download('/enquiries/export.xlsx', filters);
+      await download('/enquiries/export.xlsx', query);
     } catch (err) {
       toast('error', 'Excel export failed', errText(err));
     } finally {
@@ -49,9 +64,9 @@ export function EnquiryDashboard() {
   const exportPdf = async () => {
     setExporting('pdf');
     try {
-      const out = await api<EnquiryExport>('/enquiries/export', { query: filters });
+      const out = await api<EnquiryExport>('/enquiries/export', { query });
       if (out.total > PDF_MAX_ROWS) throw new Error(`${out.total} enquiries match. A PDF holds up to ${PDF_MAX_ROWS}: narrow the filters or use Excel.`);
-      const courseName = courses?.find((c) => String(c.id) === f.course)?.name;
+      const courseName = courses?.find((c) => String(c.id) === query.course_id)?.name;
       const { docToPdf, saveFile } = await import('../../lib/pdf');
       saveFile(await docToPdf(<EnquiryPdf data={out} courseName={courseName} />, `enquiries-${iso(new Date())}.pdf`));
     } catch (err) {
@@ -64,60 +79,40 @@ export function EnquiryDashboard() {
   return <>
     <PageHeader title="Enquiry dashboard" sub="Follow every enquiry from first contact to admission." crumbs={[["Students", "/students"], ["Enquiries"]]}
       actions={<>
+        {canExport && <Link className="btn btn-secondary" to="/enquiries/reports"><BarChart3 /> Reports</Link>}
         {canExport && <button className="btn btn-secondary" disabled={!!exporting} onClick={exportXlsx}>{exporting === 'xlsx' ? <span className="spinner" /> : <FileSpreadsheet />} Excel</button>}
         {canExport && <button className="btn btn-secondary" disabled={!!exporting} onClick={exportPdf}>{exporting === 'pdf' ? <span className="spinner" /> : <FileDown />} PDF</button>}
         {can('students.create') && <Link className="btn btn-primary" to="/enquiries/new"><Plus /> New enquiry</Link>}
       </>} />
-    <div className="enquiry-kpis">
-      <button className="panel" style={{ padding: 20, textAlign: 'left' }} onClick={() => set('status', '')}>Total enquiries<br /><strong>{sum?.total ?? '—'}</strong></button>
-      {STATUSES.map((s) => <button className="panel" key={s} style={{ padding: 20, textAlign: 'left' }} onClick={() => set('status', s)}>{`${s} enquiries`}<br /><strong>{sum?.by_status[s] ?? '—'}</strong></button>)}
-      <button className="panel" style={{ padding: 20, textAlign: 'left' }} onClick={() => set('status', 'Converted')}>Confirmed admissions<br /><strong>{sum?.confirmed_admissions ?? '—'}</strong></button>
-    </div>
-    <Panel title="Enquiries" sub="Newest first. Excel and PDF include every enquiry that matches the filters, not only this page.">
-      <div className="table-toolbar enquiry-filters">
-        <div className="input-group"><Search /><input className="input" aria-label="Search enquiries" placeholder="Name, mobile, parent number or enquiry ID" value={f.query} onChange={(e) => set('query', e.target.value)} /></div>
-        <select className="select" aria-label="Enquiry status" value={f.status} onChange={(e) => set('status', e.target.value)}><option value="">All statuses</option>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
-        <select className="select" aria-label="Course" value={f.course} onChange={(e) => set('course', e.target.value)}><option value="">All courses</option>{courses?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-        <select className="select" aria-label="Enquiry source" value={f.source} onChange={(e) => set('source', e.target.value)}><option value="">All sources</option>{SOURCE_OPTIONS.map((s) => <option key={s}>{s}</option>)}</select>
-        <label className="enquiry-filters__date">From <input className="input" type="date" aria-label="From date" value={f.from} max={f.to || undefined} onChange={(e) => set('from', e.target.value)} /></label>
-        <label className="enquiry-filters__date">To <input className="input" type="date" aria-label="To date" value={f.to} min={f.from || undefined} onChange={(e) => set('to', e.target.value)} /></label>
-        {filtered && <button className="btn btn-ghost btn-sm" onClick={() => setF(NO_FILTERS)}><RotateCcw /> Clear filters</button>}
-      </div>
-      {rangeError && <p className="field__error" role="alert" style={{ padding: '8px 16px 0' }}>{rangeError}</p>}
+    <EnquiryCards cards={sum?.cards} active={view} to={toView} />
+    <Panel flush title={view ? VIEW_LABELS[view] : 'All enquiries'} sub={`${view?.startsWith('follow_up') && view !== 'follow_up_none' ? 'Earliest follow-up first' : 'Newest first'}. Excel and PDF include every enquiry that matches, not only this page.`}>
+      <Tabs value={view ?? 'total'} onChange={(v) => filters.set({ view: v === 'total' ? '' : v })}
+        tabs={[...(view && view !== 'total' && !FOLLOW_UP_TABS.includes(view) ? [{ value: view, label: VIEW_LABELS[view], count: sum?.cards[view] }] : []),
+          { value: 'total' as EnquiryView, label: 'All', count: sum?.cards.total },
+          ...FOLLOW_UP_TABS.map((v) => ({ value: v, label: VIEW_LABELS[v], count: sum?.cards[v], alert: v === 'follow_up_overdue' }))]} />
+      <EnquiryFilterBar filters={filters} search />
       {error ? <LoadError error={error} retry={reload} /> : loading ? <SkeletonRows rows={5} cols={7} /> : data!.items.length ? <>
-        <div className="table-wrap"><table className="table"><thead><tr><th>Enquiry</th><th>Student</th><th>Course</th><th>Source</th><th>Follow-up</th><th>Status</th><th>Enquiry date</th><th><span className="sr-only">Actions</span></th></tr></thead>
+        <div className="table-wrap"><table className="table enq-table"><thead><tr><th>Enquiry</th><th>Student</th><th>Course</th><th>Follow-up</th><th>Last remark</th><th>Status</th><th>Responsible</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{data!.items.map((e) => <tr key={e.code}>
-            <td className="id">{e.code}</td>
-            <td>{e.title ? `${e.title} ` : ''}{e.student_name}<div className="muted">{e.mobile}{e.parent_mobile && <> · Parent {e.parent_mobile}</>}</div></td>
-            <td>{e.course?.name ?? 'Undecided'}{e.course_subtypes?.length ? <div className="muted" style={{ fontSize: 12 }}>{e.course_subtypes.map((x) => x.name).join(', ')}</div> : null}</td>
-            <td>{optionLabel(e.source, SOURCE_OPTIONS)}</td>
-            <td>{e.next_follow_up_date ? date(e.next_follow_up_date) : '—'}</td>
-            <td>{e.status}</td>
-            <td>{date(e.enquiry_date)}</td>
-            <td><RowActions e={e} /></td>
+            <td><Link className="id" to={`/enquiries/${e.code}`}>{e.code}</Link><div className="muted" style={{ fontSize: 12 }}>{date(e.enquiry_date)}</div></td>
+            <td>{e.title ? `${e.title} ` : ''}{e.student_name}<div className="muted" style={{ fontSize: 12 }}>{e.mobile}{e.parent_mobile && <> · Parent {e.parent_mobile}</>}</div></td>
+            <td>{e.course?.name ?? 'Undecided'}<div className="muted" style={{ fontSize: 12 }}>{[e.course_subtypes?.map((x) => x.name).join(', '), e.source && optionLabel(e.source, SOURCE_OPTIONS)].filter(Boolean).join(' · ')}</div></td>
+            <td><FollowUpDate e={e} /></td>
+            <td className="enq-note">{e.last_follow_up?.note || e.last_follow_up?.outcome || e.remark || <span className="muted">—</span>}{e.last_follow_up && <div className="muted" style={{ fontSize: 12 }}>{date(e.last_follow_up.at)}{e.last_follow_up.by && ` · ${e.last_follow_up.by}`}</div>}</td>
+            <td><QuickStatus enquiry={e} onLost={() => { setSelected(e); dialogs.show('lost'); }} /></td>
+            <td>{e.handling_staff?.name ?? '—'}</td>
+            <td><RowActions enquiry={e} show={(d) => { setSelected(e); dialogs.show(d); }} /></td>
           </tr>)}</tbody></table></div>
         <Pagination {...pager(data, setPage)} noun="enquiries" />
-      </> : <Empty icon={<Search />} title={filtered ? 'No enquiries match these filters' : 'No enquiries yet'} body={filtered ? 'Change or clear the filters.' : 'Create the first enquiry.'}
-        action={filtered ? <button className="btn btn-secondary" onClick={() => setF(NO_FILTERS)}><RotateCcw /> Clear filters</button> : undefined} />}
+      </> : <Empty icon={<Search />} title={filtered ? 'No enquiries here' : 'No enquiries yet'} body={filtered ? 'Nothing matches this card and these filters.' : 'Create the first enquiry.'}
+        action={filtered ? <button className="btn btn-secondary" onClick={clear}><RotateCcw /> Show all enquiries</button> : undefined} />}
     </Panel>
-    <Panel title="Staff-wise enquiry distribution" sub="Current handling staff">
+    <Panel title="Staff-wise enquiry distribution" sub="Person now responsible, with the filters above">
       {sum?.by_staff.map((s) => <div className="row-between" key={s.staff_id} style={{ padding: 8 }}><span>{s.name}</span><strong>{s.count}</strong></div>)}
-      {sum && !sum.total && <p className="muted">No enquiries yet.</p>}
+      {sum && !sum.total && <p className="muted">No enquiries.</p>}
     </Panel>
+    {dialogs.node}
   </>;
-}
-
-function RowActions({ e }: { e: Enquiry }) {
-  const { can } = useApp();
-  const open = e.status !== 'Converted' && !e.student_code;
-  const act = (to: string, label: string, icon: ReactNode) =>
-    <Link className="btn btn-ghost btn-sm" to={to} aria-label={label} title={label}>{icon}</Link>;
-  return <div className="enquiry-actions">
-    {act(`/enquiries/${e.code}`, `View ${e.code}`, <Eye />)}
-    {open && can('enquiries.edit') && act(`/enquiries/${e.code}/edit`, `Edit ${e.code}`, <Pencil />)}
-    {open && can('students.create') && act(`/students/new?enquiry=${e.code}`, `Convert ${e.code} to admission`, <UserPlus />)}
-    {e.student_code && act(`/students/${e.student_code}`, `Open student ${e.student_code}`, <CheckCircle2 />)}
-  </div>;
 }
 
 /* ------------------------------------------------------------------ PDF export (drawn by the browser, so Marathi renders) */
@@ -130,7 +125,7 @@ function EnquiryPdf({ data, courseName }: { data: EnquiryExport; courseName?: st
   for (let i = 0; i < Math.max(data.items.length, 1); i += PDF_ROWS_PER_PAGE) pages.push(data.items.slice(i, i + PDF_ROWS_PER_PAGE));
   const fl = data.filters;
   const period = `${fl.created_from ? date(String(fl.created_from)) : 'Start'} to ${fl.created_to ? date(String(fl.created_to)) : 'today'}`;
-  const other = [fl.status && `Status: ${fl.status}`, fl.course_id && `Course: ${courseName ?? fl.course_id}`, fl.source && `Source: ${fl.source}`, fl.q && `Search: ${fl.q}`].filter(Boolean).join(' · ');
+  const other = [fl.view && VIEW_LABELS[fl.view as EnquiryView], fl.status && `Status: ${fl.status}`, fl.course_id && `Course: ${courseName ?? fl.course_id}`, fl.source && `Source: ${fl.source}`, fl.q && `Search: ${fl.q}`].filter(Boolean).join(' · ');
   const cell: CSSProperties = { border: '1px solid #999', padding: '3px 4px 5px', verticalAlign: 'top', fontSize: 10, lineHeight: 1.45, wordBreak: 'break-word' };
   return <div className="doc-set">{pages.map((rows, p) => (
     <div key={p} className="doc doc--a4l" style={{ padding: '8mm' }}>
@@ -193,7 +188,7 @@ function fromEnquiry(e: Enquiry): FormState {
     title: e.title ?? '', student_name: e.student_name, gender: e.gender ?? '', mobile: e.mobile, parent_mobile: e.parent_mobile ?? '',
     education: edu.choice, education_other: edu.custom, course_id: e.course ? String(e.course.id) : '', course_subtype_ids: e.course_subtypes.map((x) => x.id),
     source: src.choice, source_other: src.custom, next_follow_up_date: e.next_follow_up_date ?? '',
-    status: e.status === 'Converted' ? 'New' : e.status, remark: e.remark ?? '', address: e.address ?? '',
+    status: e.status === 'Converted' || e.status === 'Not Interested' ? 'New' : e.status, remark: e.remark ?? '', address: e.address ?? '',
   };
 }
 
@@ -312,6 +307,7 @@ function EnquiryForm({ initial, enquiry, onSubmit, submitLabel, cancelTo }: {
       {form.source === OTHER && <Field label="Other source" required htmlFor="en-src-other" error={errors.source}>
         <input id="en-src-other" className="input" maxLength={160} value={form.source_other} onChange={(e) => set('source_other', e.target.value)} />
       </Field>}
+      {enquiry?.status === 'Not Interested' ? <p className="muted" style={{ margin: 0, fontSize: 13 }}>Closed as Not Interested ({enquiry.lost_reason}). The Admin can reopen it to set a status or a follow-up date.</p> : <>
       <Field label="Follow-up date" htmlFor="en-follow" error={errors.next_follow_up_date}>
         <input id="en-follow" className="input" type="date" min={enquiryDate} value={form.next_follow_up_date} onChange={(e) => set('next_follow_up_date', e.target.value)} />
       </Field>
@@ -319,7 +315,7 @@ function EnquiryForm({ initial, enquiry, onSubmit, submitLabel, cancelTo }: {
         <select id="en-status" className="select" value={form.status} onChange={(e) => set('status', e.target.value as OpenStatus)}>
           {OPEN_STATUSES.map((s) => <option key={s}>{s}</option>)}
         </select>
-      </Field>
+      </Field></>}
       <Field label="Remarks / notes" htmlFor="en-remark" error={errors.remark} className="span-2">
         <textarea id="en-remark" className="textarea" maxLength={2000} value={form.remark} onChange={(e) => set('remark', e.target.value)} />
       </Field>
@@ -383,58 +379,56 @@ export function EditEnquiry() {
 
 /* ------------------------------------------------------------------ detail */
 
+function HistoryEntry({ a }: { a: EnquiryActivity }) {
+  const facts = [a.contact_mode, a.outcome, a.lost_reason && `Reason: ${a.lost_reason}`, a.next_follow_up_date && a.kind !== 'MESSAGE' && `Next follow-up ${date(a.next_follow_up_date)}`].filter(Boolean);
+  return <li className={`enq-history__item ${a.kind === 'FOLLOW_UP' ? 'is-contact' : ''}`}>
+    <div className="row-between"><strong>{a.action}</strong><span className="muted" style={{ fontSize: 12 }}>{dateTime(a.contacted_at ?? a.at)}{a.by && ` · ${a.by.name}`}</span></div>
+    {a.kind !== 'MESSAGE' && <div style={{ fontSize: 13 }}>{a.old_status && a.old_status !== a.status ? `${a.old_status} → ${a.status}` : a.status}{facts.length > 0 && ` · ${facts.join(' · ')}`}</div>}
+    {a.note && <p>{a.note}</p>}
+    {a.contacted_at && Math.abs(+new Date(a.at) - +new Date(a.contacted_at)) > 10 * 60_000 && <small className="muted">Saved {dateTime(a.at)}</small>}
+  </li>;
+}
+
 export function EnquiryDetail() {
   const { id } = useParams();
-  const { can, toast } = useApp();
+  const { can, role } = useApp();
   const nav = useNavigate();
-  const [status, setStatus] = useState<OpenStatus>('Pending');
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [reason, setReason] = useState('');
-  const [delBusy, setDelBusy] = useState(false);
   const { data: enquiry, error, loading } = useQuery<Enquiry>(`/enquiries/${id}`);
   const { data: activity } = useQuery<EnquiryActivity[]>(`/enquiries/${id}/activities`);
+  const dialogs = useEnquiryDialogs(enquiry, () => nav('/enquiries', { replace: true }));
   if (error?.status === 404) return <NotFound what="enquiry" />;
   if (error) return <LoadError error={error} />;
   if (loading || !enquiry) return <SkeletonRows rows={4} cols={3} />;
-  const open = enquiry.status !== 'Converted' && !enquiry.student_code;
-  const save = async () => {
-    setBusy(true);
-    try {
-      await write(api(`/enquiries/${enquiry.code}/followups`, { method: 'POST', body: { status, note } }));
-      setNote('');
-      toast('success', 'Enquiry updated');
-    } catch (err) {
-      toast('error', errText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const remove = async () => {
-    if (delBusy) return;
-    setDelBusy(true);
-    try {
-      await write(api(`/enquiries/${enquiry.code}`, { method: 'DELETE', body: { reason: reason.trim() } }));
-      toast('success', 'Enquiry deleted', enquiry.code);
-      nav('/enquiries', { replace: true });
-    } catch (err) {
-      toast('error', 'Could not delete', errText(err));
-      setDelBusy(false);
-    }
-  };
+  const open = isOpen(enquiry);
+  const closed = enquiry.status === 'Not Interested';
   const row = (label: string, value: ReactNode) => <p><strong>{label}:</strong> {value || '—'}</p>;
   return <>
-    <PageHeader title={`${enquiry.title ? `${enquiry.title} ` : ''}${enquiry.student_name} · ${enquiry.code}`} sub={`Status: ${enquiry.status} · Handled by ${enquiry.handling_staff?.name ?? '—'}`} crumbs={[["Enquiries", "/enquiries"], [enquiry.code]]}
+    <PageHeader title={`${enquiry.title ? `${enquiry.title} ` : ''}${enquiry.student_name} · ${enquiry.code}`} sub={`Status: ${enquiry.status} · Responsible: ${enquiry.handling_staff?.name ?? '—'}`} crumbs={[["Enquiries", "/enquiries"], [enquiry.code]]}
       actions={<>
-        {open && can('enquiries.edit') && <Link className="btn btn-secondary" to={`/enquiries/${enquiry.code}/edit`}><Pencil /> Edit</Link>}
-        {open && can('enquiries.delete') && <button className="btn btn-secondary" onClick={() => { setReason(''); setDeleting(true); }}><Trash2 /> Delete</button>}
+        {(open || closed) && can('enquiries.edit') && <Link className="btn btn-secondary" to={`/enquiries/${enquiry.code}/edit`}><Pencil /> Edit</Link>}
+        {(open || closed) && can('enquiries.delete') && <button className="btn btn-secondary" onClick={() => dialogs.show('delete')}><Trash2 /> Delete</button>}
+        {closed && role === 'Admin' && <button className="btn btn-primary" onClick={() => dialogs.show('reopen')}><RotateCcw /> Reopen</button>}
         {enquiry.student_code ? <Link className="btn btn-primary" to={`/students/${enquiry.student_code}`}><CheckCircle2 /> View student</Link>
-          : can('students.create') ? <Link className="btn btn-primary" to={`/students/new?enquiry=${enquiry.code}`}>Confirm admission</Link> : null}
+          : open && can('students.create') ? <Link className="btn btn-primary" to={`/students/new?enquiry=${enquiry.code}`}>Convert to admission</Link> : null}
       </>} />
-    <div className="two-col"><Panel title="Enquiry details">
+    <div className="two-col"><Panel title="Activity history" sub="Newest first">
+      <ol className="enq-history">{activity?.map((a, i) => <HistoryEntry key={i} a={a} />)}</ol>
+    </Panel>
+    <div className="stack">
+      <Panel title="Follow up">
+        <div className="stack">
+          {closed ? <p style={{ margin: 0 }}><strong>Reason for not taking admission:</strong> {enquiry.lost_reason}</p>
+            : open ? <div className="row-between"><span>Next follow-up</span><FollowUpDate e={enquiry} /></div> : <p className="muted" style={{ margin: 0 }}>Admission is confirmed. No follow-up is needed.</p>}
+          {open && can('students.create') && <button className="btn btn-primary" onClick={() => dialogs.show('follow')}><PhoneCall /> Record follow-up</button>}
+          <div className="row">
+            <a className="btn btn-secondary" style={{ flex: 1 }} href={`tel:+91${enquiry.mobile}`}><Phone /> Call</a>
+            <button className="btn btn-whatsapp" style={{ flex: 1 }} onClick={() => dialogs.show('whatsapp')}><MessageCircle /> WhatsApp</button>
+          </div>
+        </div>
+      </Panel>
+      <Panel title="Enquiry details">
       {row('Student mobile', enquiry.mobile)}
-      {row('Parent / relative WhatsApp', enquiry.parent_mobile)}
+      {row('Parent / relative WhatsApp', enquiry.parent_mobile && <a href={`tel:+91${enquiry.parent_mobile}`}>{enquiry.parent_mobile}</a>)}
       {row('Gender', enquiry.gender)}
       {row('Education', enquiry.education_qualification)}
       {row('Course', `${enquiry.course?.name ?? 'Undecided'}${enquiry.course_subtypes?.length ? ` · ${enquiry.course_subtypes.map((x) => x.name).join(', ')}` : ''}`)}
@@ -446,15 +440,8 @@ export function EnquiryDetail() {
       {enquiry.guardian_name && row('Guardian (older record)', enquiry.guardian_name)}
       {enquiry.email && row('Email (older record)', enquiry.email)}
       {row('Created', dateTime(enquiry.created_at))}
-    </Panel>
-    <Panel title="Follow up"><div className="stack"><select className="select" aria-label="New status" value={status} onChange={(e) => setStatus(e.target.value as OpenStatus)}>{OPEN_STATUSES.map((s) => <option key={s}>{s}</option>)}</select><textarea className="textarea" aria-label="Follow-up notes" placeholder="Follow-up notes" value={note} onChange={(e) => setNote(e.target.value)} /><button className="btn btn-primary" disabled={busy || !open || !can('students.create')} onClick={save}>{busy && <span className="spinner" />}Save update</button></div></Panel></div>
-    <Panel title="Activity history">{activity?.map((a, i) => <div key={i} className="row-between" style={{ padding: 10, borderBottom: '1px solid var(--line)' }}><span><strong>{a.action}</strong> · {a.status}{a.note && <span className="muted"> · {a.note}</span>}</span><small>{a.by?.name ?? '—'} · {dateTime(a.at)}</small></div>)}</Panel>
-    <Confirm open={deleting} onClose={() => setDeleting(false)} onConfirm={remove} busy={delBusy} disabled={reason.trim().length < 5}
-      tone="danger" icon={<Trash2 />} title={`Delete enquiry ${enquiry.code}?`} confirmLabel="Delete enquiry"
-      body="It disappears from lists, counts and exports. The record, its history and the audit log are kept.">
-      <Field label="Reason" required htmlFor="del-reason" hint="At least 5 characters. Saved in the audit log.">
-        <textarea id="del-reason" className="textarea" maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
-      </Field>
-    </Confirm>
+      </Panel>
+    </div></div>
+    {dialogs.node}
   </>;
 }

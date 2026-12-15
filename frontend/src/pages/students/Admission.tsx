@@ -147,12 +147,14 @@ export default function Admission() {
 
   if (enqError) return <LoadError error={enqError} />;
   const converted = enquiry?.status === 'Converted';
+  const closed = enquiry?.status === 'Not Interested';
 
   return (
     <>
       <PageHeader title="Confirm admission" sub={enquiry ? `From enquiry ${enquiry.code}. Complete the remaining details and save admission.` : 'Open an enquiry to confirm admission.'} crumbs={[['Enquiries', '/enquiries'], ['Confirm admission']]} />
       {!code && <div className="callout warning" style={{ marginBottom: 16 }}><Info /> <span>Select an enquiry first. <Link to="/enquiries">Open enquiries</Link></span></div>}
       {converted && <div className="callout warning" style={{ marginBottom: 16 }}><Info /> <span>This enquiry is already converted. <Link to={`/students/${enquiry!.student_code}`}>View student</Link></span></div>}
+      {closed && <div className="callout warning" style={{ marginBottom: 16 }}><Info /> <span>This enquiry is closed as Not Interested. The Admin can <Link to={`/enquiries/${enquiry!.code}`}>reopen it</Link> first.</span></div>}
       {duplicates && (
         <div className="callout warning" style={{ marginBottom: 16 }} role="alert">
           <AlertTriangle />
@@ -381,7 +383,7 @@ export default function Admission() {
               )}
             </div>
             <div className="panel__foot" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-              <button className="btn btn-primary btn-lg btn-block" onClick={() => submit()} disabled={busy || !enquiry || converted}>
+              <button className="btn btn-primary btn-lg btn-block" onClick={() => submit()} disabled={busy || !enquiry || converted || closed}>
                 {busy ? <span className="spinner" /> : <Save />}
                 {busy ? 'Saving admission…' : 'Save admission'}
               </button>

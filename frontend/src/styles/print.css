@@ -376,6 +376,11 @@
   size: A5 landscape;
   margin: 5mm;
 }
+/* Module 02: enquiry reports, A4 landscape */
+@page report {
+  size: A4 landscape;
+  margin: 5mm;
+}
 @page bill {
   size: A5 portrait;
   margin: 4mm;
@@ -396,6 +401,10 @@
   }
   .doc--bill {
     page: bill;
+    break-after: page;
+  }
+  .doc--a4l {
+    page: report;
     break-after: page;
   }
   .doc-set > .doc:last-child {

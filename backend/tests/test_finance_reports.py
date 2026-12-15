@@ -114,11 +114,11 @@ def test_search_sidebar_notifications_and_staff_dashboard(admin, day, make_staff
     assert ok(admin.get("/search", params={"q": "RCP"}))["receipts"]
     assert admin.get("/search", params={"q": "a"}).status_code == 422
     side = ok(admin.get("/meta/sidebar"))
-    assert side == {"fee_reminders": 0, "open_jobs": 3}
+    assert side == {"enquiry_followups": 0, "fee_reminders": 0, "open_jobs": 3}
     note = ok(admin.get("/meta/notifications"))
     assert note["overdue_fees"] == 0 and note["unpaid_bills"] == 1 and len(note["recent_activity"]) == 3
     staff = make_staff(["service_jobs.view"])
-    assert ok(staff.get("/meta/sidebar")) == {"fee_reminders": None, "open_jobs": 3}
+    assert ok(staff.get("/meta/sidebar")) == {"enquiry_followups": None, "fee_reminders": None, "open_jobs": 3}  # no enquiry rights -> no count
     assert ok(staff.get("/search", params={"q": "Aarav"})) == {"service_jobs": []}  # no student access -> no student group
     me = ok(admin.get("/dashboard/me"))
     assert me["fees_collected_today"] == {"amount": "1350.00", "receipts": 2}

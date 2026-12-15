@@ -266,7 +266,11 @@ class TimeSlot(Base):
 class Enquiry(Base):
     __tablename__ = "enquiries"
     __table_args__ = (
-        CheckConstraint("status IN ('New', 'Pending', 'Follow-Up', 'Converted')", name="enquiries_status_check"),
+        CheckConstraint("status IN ('New', 'Pending', 'Follow-Up', 'Converted', 'Not Interested')", name="enquiries_status_check"),
+        # Module 02 (Dec 2026), sql/2026-12-15_enquiry_module_02.sql
+        CheckConstraint("(status = 'Not Interested') = (lost_reason IS NOT NULL)", name="enquiries_lost_reason_check"),
+        Index("idx_enquiries_follow_up", "next_follow_up_date",
+              postgresql_where=text("deleted_at IS NULL AND status IN ('New', 'Pending', 'Follow-Up')")),
         # Module 01 (Dec 2026), sql/2026-12-14_enquiry_module_01.sql
         CheckConstraint("title IS NULL OR title IN ('Mr.', 'Mrs.', 'Miss')", name="enquiries_title_check"),
         CheckConstraint("(deleted_at IS NULL AND deleted_by IS NULL AND delete_reason IS NULL) OR "
@@ -305,6 +309,7 @@ class Enquiry(Base):
     deleted_at: Mapped[datetime | None] = ts()  # soft delete (Admin only); the row and its history stay
     deleted_by: Mapped[int | None] = fk("users.id")
     delete_reason: Mapped[str | None] = mapped_column(Text)
+    lost_reason: Mapped[str | None] = mapped_column(String(200))  # Module 02: why no admission; set with status Not Interested
 
     course: Mapped[Course | None] = relationship()
     subtypes: Mapped[list[CourseSubtype]] = relationship(secondary="enquiry_course_subtypes", order_by="CourseSubtype.id")
@@ -312,6 +317,10 @@ class Enquiry(Base):
 
 class EnquiryActivity(Base):
     __tablename__ = "enquiry_activities"
+    __table_args__ = (
+        CheckConstraint("activity_kind IS NULL OR activity_kind IN ('FOLLOW_UP', 'EDIT', 'REOPEN', 'MESSAGE')", name="enquiry_activities_kind_check"),
+        Index("idx_enquiry_activities_enquiry", "enquiry_id", "created_at"),
+    )
     id: Mapped[int] = pk()
     enquiry_id: Mapped[int] = fk("enquiries.id", nullable=False)
     actor_id: Mapped[int | None] = fk("users.id")
@@ -319,6 +328,31 @@ class EnquiryActivity(Base):
     new_status: Mapped[str | None] = mapped_column(String(20))
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = created()
+    # Module 02: follow-up details. NULL on history saved before the release.
+    activity_kind: Mapped[str | None] = mapped_column(String(20))  # FOLLOW_UP | EDIT | REOPEN | MESSAGE
+    contacted_at: Mapped[datetime | None] = ts()  # when the contact took place (created_at = when it was saved)
+    contact_mode: Mapped[str | None] = mapped_column(String(20))
+    outcome: Mapped[str | None] = mapped_column(String(40))
+    lost_reason: Mapped[str | None] = mapped_column(String(200))
+    next_follow_up_date: Mapped[date | None] = mapped_column(Date)
+
+
+class MessageTemplate(Base):
+    """WhatsApp message texts the Admin maintains (Module 02). The staff member sends the message in WhatsApp; IMS never does."""
+    __tablename__ = "message_templates"
+    __table_args__ = (CheckConstraint("body_en IS NOT NULL OR body_mr IS NOT NULL", name="message_templates_body_check"),)
+    id: Mapped[int] = pk()
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    body_en: Mapped[str | None] = mapped_column(Text)
+    body_mr: Mapped[str | None] = mapped_column(Text)
+    image_file_id: Mapped[int | None] = fk("files.id")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_by: Mapped[int | None] = fk("users.id")
+    updated_by: Mapped[int | None] = fk("users.id")
+    created_at: Mapped[datetime] = created()
+    updated_at: Mapped[datetime] = updated()
+
+    image: Mapped[File | None] = relationship()
 
 
 # 16 Nov (client): a student / enquiry can take several sub-types of the course (e.g. DCA: Advance excel + Tally).

@@ -184,6 +184,8 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
                     "receipt": receipt_out(receipt, prior, s) if receipt else None, "replayed": True}
     if e.status == "Converted" or db.scalar(select(Student.id).where(Student.enquiry_id == e.id)):
         raise conflict("ENQUIRY_ALREADY_CONVERTED", "This enquiry is already converted to a student.")
+    if e.status == "Not Interested":  # Module 02: a closed enquiry is reopened by the Admin before it can be admitted
+        raise conflict("ENQUIRY_CLOSED", "This enquiry is closed as Not Interested. Ask the Admin to reopen it first.")
     if e.course_id and e.course_id != body.course_id:
         raise bad("COURSE_MISMATCH", "The admission course must match the enquiry course.", "course_id")
     chosen = check_subtypes(db, body.course_id, wanted_subtypes(body.course_subtype_ids, body.course_subtype_id))

@@ -14,6 +14,7 @@ from ..models import (
 )
 from ..security import CurrentUser, get_current_user, me_payload, require
 from ..ratelimit import limited
+from .enquiries import view_count
 from .jobs import OPEN, jobs_payload
 from .students import search_filter
 
@@ -179,8 +180,10 @@ def sidebar(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curre
         wanted["fee_reminders"] = fee_state_count_stmt(("Overdue", "Due Today"))
     if user.can("service_jobs.view"):
         wanted["open_jobs"] = select(func.count()).where(ServiceJob.status.in_(("Pending", "In Process")))
+    if user.can("students.view"):
+        wanted["enquiry_followups"] = view_count("follow_up_pending")
     got = _counts(db, wanted)
-    return {"fee_reminders": (got["fee_reminders"] or 0) if "fee_reminders" in got else None, "open_jobs": got.get("open_jobs")}
+    return {"enquiry_followups": got.get("enquiry_followups"), "fee_reminders": (got["fee_reminders"] or 0) if "fee_reminders" in got else None, "open_jobs": got.get("open_jobs")}
 
 
 @router.get("/meta/notifications")
@@ -192,8 +195,12 @@ def notifications(db: Session = Depends(get_db), user: CurrentUser = Depends(get
         wanted["urgent_jobs"] = select(func.count()).where(ServiceJob.status.in_(("Pending", "In Process")), ServiceJob.due_date < today())
     if user.can("service_bill.create"):
         wanted["unpaid_bills"] = select(func.count()).where(ServiceBill.status == "Unpaid")
+    if user.can("students.view"):  # Module 02: deleted, converted and Not Interested enquiries never remind
+        wanted["followups_today"] = view_count("follow_up_today")
+        wanted["followups_overdue"] = view_count("follow_up_overdue")
     got = _counts(db, wanted)
-    return {"overdue_fees": (got["overdue_fees"] or 0) if "overdue_fees" in got else None,
+    return {"followups_today": got.get("followups_today"), "followups_overdue": got.get("followups_overdue"),
+            "overdue_fees": (got["overdue_fees"] or 0) if "overdue_fees" in got else None,
             "urgent_jobs": (got["urgent_jobs"] or 0) if "urgent_jobs" in got else None,
             "unpaid_bills": got.get("unpaid_bills"),
             "recent_activity": recent_audit(db, 3) if user.can("audit.view") else []}

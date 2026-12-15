@@ -52,7 +52,7 @@ def test_follow_up_then_single_conversion(admin, course, enquiry):
     assert ok(admin.get("/students"))["total"] == 1
     assert ok(admin.get(f"/enquiries/{enquiry['code']}"))["student_code"] == s["code"]
     acts = ok(admin.get(f"/enquiries/{enquiry['code']}/activities"))
-    assert [a["action"] for a in acts] == ["Admission confirmed", "Status updated", "Enquiry created"]
+    assert [a["action"] for a in acts] == ["Admission confirmed", "Follow-up recorded", "Enquiry created"]  # Module 02: a follow-up with a note is a recorded contact
     r = admin.post(f"/enquiries/{enquiry['code']}/followups", json={"status": "Pending"})
     assert r.status_code == 409
 

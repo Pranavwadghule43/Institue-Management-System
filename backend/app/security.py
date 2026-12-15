@@ -33,6 +33,7 @@ PERMISSIONS: list[tuple[str, str]] = [
     ("students.view", "View students and enquiries"), ("students.create", "Create enquiries and admissions"),
     ("students.edit", "Edit students"), ("students.delete", "Archive students"),
     ("enquiries.edit", "Edit enquiries"), ("enquiries.delete", "Delete enquiries"),
+    ("templates.manage", "Manage WhatsApp message templates"),
     ("courses.manage", "Manage courses"), ("batches.manage", "Manage batches"),
     ("fees.view", "View fees"), ("fees.collect", "Collect fees"), ("payments.delete_or_reverse", "Reverse payments"),
     ("receipts.view_print", "Print receipts"), ("reminders.view", "Fee reminders"),
@@ -53,6 +54,7 @@ ADMIN_ONLY = frozenset({
     "service_master.manage", "service_bill.rate_override", "service_bill.edit_after_payment", "service_bill.cancel",
     "staff.manage", "permissions.manage", "backup.create", "backup.restore", "settings.manage", "payments.delete_or_reverse",
     "enquiries.delete",  # Module 01: soft delete of enquiries is an Admin-only correction
+    "templates.manage",  # Module 02: promotional texts and pictures are Admin-controlled
 })
 ALL_CODES = frozenset(c for c, _ in PERMISSIONS)
 

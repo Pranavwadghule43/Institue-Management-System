@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Lock, MessageCircle } from 'lucide-react';
 import { useApp } from '../app/AppContext';
+import { EnquiryPanel } from '../components/EnquiryCards';
 import { JobStatusBadge, LoadError, Panel, Person, SkeletonRows } from '../components/ui';
 import { useQuery } from '../api/client';
 import type { AuditItem, Followup, Job } from '../api/types';
@@ -104,6 +105,7 @@ export default function StaffDashboard() {
         </div>
 
         <div className="stack">
+          {can('students.view') && <EnquiryPanel />}
           <Panel flush title="My receipts today" actions={can('receipts.view_print') ? <Link to="/fees/receipts" className="btn btn-ghost btn-sm">All receipts</Link> : undefined}>
             {d.receipts_today.length === 0 ? <p className="muted" style={{ padding: 16, fontSize: 13 }}>No receipts issued by you yet today.</p> : (
               <div className="table-wrap">

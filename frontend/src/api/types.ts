@@ -5,7 +5,9 @@ export type PayMode = 'Cash' | 'GPay' | 'PhonePe' | 'UPI' | 'Card' | 'Bank';
 export type StudentStatus = 'Active' | 'Completed' | 'Left';
 export type JobStatus = 'Pending' | 'In Process' | 'On Hold' | 'Completed' | 'Cancelled';
 export type BillStatus = 'Paid' | 'Unpaid' | 'Cancelled';
-export type EnquiryStatus = 'New' | 'Pending' | 'Follow-Up' | 'Converted';
+export type EnquiryStatus = 'New' | 'Pending' | 'Follow-Up' | 'Converted' | 'Not Interested';
+export type EnquiryView = 'total' | 'today' | 'follow_up_pending' | 'follow_up_today' | 'follow_up_overdue' | 'follow_up_upcoming' | 'follow_up_none'
+  | 'confirmed' | 'pending_admission' | 'not_interested';
 export type FeeState = 'Fully Paid' | 'Overdue' | 'Due Today' | 'Due Tomorrow' | 'On Track';
 export type InstState = 'Paid' | 'Partial' | 'Overdue' | 'Due Today' | 'Upcoming';
 export type Money = string;
@@ -40,15 +42,32 @@ export interface Enquiry {
   course: { id: number; code: string; name: string } | null;
   course_subtype: { id: number; name: string } | null; course_subtypes: { id: number; name: string }[]; status: EnquiryStatus; handling_staff: Ref | null; created_by: Ref | null;
   student_code: string | null; created_at: string; updated_at: string; replayed?: boolean;
+  lost_reason: string | null; follow_up_state: 'overdue' | 'today' | 'upcoming' | null; overdue_days: number;
+  last_follow_up: { at: string; note: string | null; outcome: string | null; by: string | null } | null;
+}
+export interface EnquirySummary {
+  total: number; by_status: Record<EnquiryStatus, number>; cards: Record<EnquiryView, number>; date: string; confirmed_admissions: number;
+  by_staff: { staff_id: number; name: string; count: number }[];
+}
+export interface MessageTemplate {
+  id: number; name: string; body_en: string | null; body_mr: string | null; is_active: boolean;
+  image: { name: string; mime_type: string; size: number; version: number } | null; updated_by: Ref | null; updated_at: string;
+}
+export interface TemplateList { items: MessageTemplate[]; placeholders: string[]; body_max: number }
+export interface EnquiryReport {
+  slug: string; name: string; note: string | null; columns: { key: string; label: string; type: 'text' | 'int' | 'pct' | 'date' | 'days' }[];
+  items: Record<string, string | number | null>[]; totals: Record<string, number>; total: number; filters: Record<string, string | number>;
+  generated_at: string; generated_by: string;
 }
 /** Body of POST /enquiries and PATCH /enquiries/{code} (PATCH: only the changed fields). */
 export interface EnquiryInput {
   title?: 'Mr.' | 'Mrs.' | 'Miss' | null; student_name?: string; gender?: 'Male' | 'Female' | null; mobile?: string; parent_mobile?: string | null;
   education_qualification?: string | null; source?: string | null; course_id?: number | null; course_subtype_ids?: number[];
-  next_follow_up_date?: string | null; status?: Exclude<EnquiryStatus, 'Converted'>; remark?: string | null; address?: string | null;
+  next_follow_up_date?: string | null; status?: Exclude<EnquiryStatus, 'Converted' | 'Not Interested'>; remark?: string | null; address?: string | null;
 }
 export interface EnquiryExport { columns: string[]; items: Enquiry[]; total: number; filters: Record<string, string | number>; generated_at: string; generated_by: string }
-export interface EnquiryActivity { at: string; by: Ref | null; action: string; old_status: string | null; status: string; note: string | null }
+export interface EnquiryActivity { at: string; by: Ref | null; action: string; old_status: string | null; status: string; note: string | null;
+  kind: string | null; contacted_at: string | null; contact_mode: string | null; outcome: string | null; lost_reason: string | null; next_follow_up_date: string | null }
 
 export interface StudentRow {
   code: string; full_name: string; guardian_name: string; mobile: string; whatsapp_number: string; course: { id: number; code: string; name: string };
