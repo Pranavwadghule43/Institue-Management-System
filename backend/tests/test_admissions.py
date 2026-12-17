@@ -62,15 +62,15 @@ def test_admission_rules(admin, course, enquiry):
     other = ok(admin.post("/courses", json={"code": "TALLY", "name": "Tally Prime", "duration_months": 3, "fee": "6500"}), 201)
     other_slot = ok(admin.post("/time-slots", json={"course_id": other["id"], "name": "Tally 11", "start_time": "11:30", "end_time": "13:00", "capacity": 20}), 201)
     cases = [
-        ({"course_id": other["id"], "time_slot_id": other_slot["id"]}, 400, "COURSE_MISMATCH"),
+        ({"course_id": other["id"]}, 400, "INVALID_TIME_SLOT"),  # Module 03: another course is allowed, but not with the old course's batch
         ({"time_slot_id": other_slot["id"]}, 400, "INVALID_TIME_SLOT"),
         ({"paid_now": "8000"}, 400, "PAID_EXCEEDS_NET_FEE"),
         ({"discount": "9000"}, 400, "DISCOUNT_EXCEEDS_FEE"),
         ({"installment_count": 0}, 400, "INSTALLMENTS_REQUIRED"),
-        ({"installment_count": 9}, 422, "VALIDATION_ERROR"),
+        ({"installment_count": 11}, 422, "VALIDATION_ERROR"),
         ({"first_due_date": None}, 400, "FIRST_DUE_DATE_REQUIRED"),
         ({"paid_now": "500", "payment_mode": "Bank"}, 400, "REFERENCE_REQUIRED"),
-        ({"guardian_name": ""}, 422, "VALIDATION_ERROR"),
+        ({"address": ""}, 422, "VALIDATION_ERROR"),  # Module 03: the guardian name is optional now, address and date of birth are not
         ({"dob": (today() + timedelta(days=1)).isoformat()}, 422, "VALIDATION_ERROR"),
         ({"total_paid": "7500"}, 422, "VALIDATION_ERROR"),  # client can't send computed fields
     ]
@@ -87,7 +87,7 @@ def test_capacity_is_a_warning_not_a_block(admin, course):
     for i in range(3):
         e = ok(admin.post("/enquiries", json={"student_name": f"Student {'ABC'[i]}",  # Module 01: names are letters only
                                                "mobile": f"98765432{i}0", "course_id": course["id"]}), 201)
-        warnings.append(ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, full_name=f"Student {i}", mobile=f"98765000{i:02d}")), 201)["capacity_warning"])
+        warnings.append(ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, full_name=f"Student {'ABC'[i]}", mobile=f"98765000{i:02d}")), 201)["capacity_warning"])
     assert warnings == [False, False, True]  # capacity 2
 
 

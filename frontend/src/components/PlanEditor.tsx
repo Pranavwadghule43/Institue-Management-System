@@ -8,6 +8,9 @@ import { MoneyInput } from './ui';
 import { date, iso, money, toPaise } from '../lib/format';
 import { addMonthsClamped } from '../lib/schedule';
 
+/** 17 Dec 2026 (client): 10, was 8. Installments still to be paid; the initial payment is not one of them. Same limit as the API. */
+export const MAX_INSTALLMENTS = 10;
+
 /** `fixed` marks an amount typed by hand; the auto-calculation never changes it. */
 export interface PlanRow { due: string; amount: number | ''; fixed?: boolean }
 
@@ -53,7 +56,7 @@ export function rebalance(rows: PlanRow[], balance: number, edited?: number): Pl
 }
 
 export function planError(rows: PlanRow[], balance: number, minDate: string): string | null {
-  if (rows.length < 1 || rows.length > 8) return 'Choose 1 to 8 installments';
+  if (rows.length < 1 || rows.length > MAX_INSTALLMENTS) return `Choose 1 to ${MAX_INSTALLMENTS} installments`;
   if (rows.some((r) => !r.due)) return 'Every installment needs a date';
   const balancePaise = toPaise(balance);
   const total = rows.reduce((t, r) => t + toPaise(r.amount), 0);
@@ -133,7 +136,7 @@ export function PlanEditor({ rows, onChange, balance, minDate, error, startNo = 
       </table>
       <div className="row-between plan-editor__foot">
         <span className="row" style={{ gap: 4 }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={add} disabled={rows.length >= 8}><Plus /> Add installment</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={add} disabled={rows.length >= MAX_INSTALLMENTS}><Plus /> Add installment</button>
           {(anyFixed || left !== 0) && rows.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={evenAgain}><RotateCcw /> Split evenly</button>}
         </span>
         <span className={`num ${left === 0 ? 'muted' : ''}`} style={{ fontSize: 13, color: left === 0 ? undefined : 'var(--danger-700)' }}>

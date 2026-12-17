@@ -2626,3 +2626,9 @@ html[data-theme='dark'] .signin__logo {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
 }
+
+/* Module 03: student photo (shown in the place of the initials) */
+img.student-photo {
+  object-fit: cover;
+  background: var(--surface-3);
+}

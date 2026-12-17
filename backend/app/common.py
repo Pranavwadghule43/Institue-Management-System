@@ -107,6 +107,18 @@ def OptOptionText(max_length: int):
                      BeforeValidator(_blank_none)]
 
 
+def _typed_other(v):
+    """The word "Other" from a dropdown is never stored: the text typed for it is."""
+    if v is not None and v.casefold() == "other":
+        raise ValueError("Type the value for Other")
+    return v
+
+
+# Education qualification: one of EDUCATION_OPTIONS or typed text. Shared by enquiries (Module 01) and students (Module 03).
+OptQualification = Annotated[OptOptionText(200), AfterValidator(_typed_other)]
+Title = Literal["Mr.", "Mrs.", "Miss"]
+GENDER_BY_TITLE = {"Mr.": "Male", "Mrs.": "Female", "Miss": "Female"}
+
 Mobile = Annotated[str, BeforeValidator(_mobile)]
 OptMobile = Annotated[str | None, BeforeValidator(lambda v: None if _blank_none(v) is None else _mobile(v))]
 # QA-01: length/format apply to the string branch only; blank or null means "no email" (was a 500 on None).

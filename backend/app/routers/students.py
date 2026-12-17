@@ -1,17 +1,21 @@
 """Admission (enquiry -> student), student list/profile, edit, status, archive, change time slot.
-25 Nov 2026: Aadhaar removed (no longer collected, shown, searched or revealed)."""
+25 Nov 2026: Aadhaar removed (no longer collected, shown, searched or revealed).
+Module 03 (Dec 2026): guardian name and email are no longer asked for; title, parent number and qualification come from the
+enquiry; the course can be changed at admission (the enquiry keeps the course asked for); optional photo."""
 import re
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, File, Header, UploadFile
+from fastapi.responses import Response
 from pydantic import Field, model_validator
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from .. import student_photo
 from ..common import (
-    ZERO, In, Mobile, Money, OptEmail, OptMobile, OptStr, OptText, Paging, PayMode, Reason, Str,
+    GENDER_BY_TITLE, ZERO, In, Mobile, Money, OptEmail, OptMobile, OptQualification, OptStr, OptText, Paging, PayMode, PersonName, Reason, Str, Title,
     add_months_clamped, apply_changes, audit, like, money, next_code, now, paginate,
     paging, today, user_names, user_ref,
 )
@@ -23,6 +27,7 @@ from ..models import (
     StudentPaymentAllocation,
     StudentTimeSlotHistory, TimeSlot,
 )
+from ..ratelimit import limited
 from ..security import CurrentUser, require
 from .academics import fmt_time, get_course, slot_status
 from .fees import payment_out, receipt_out, record_payment
@@ -31,6 +36,9 @@ router = APIRouter(tags=["students"])
 
 
 # ----------------------------------------------------------------- installment schedules
+
+# 17 Dec 2026 (client): 10, was 8. Counts the installments still to be paid; the initial payment is not one of them.
+MAX_INSTALLMENTS = 10
 
 
 def build_schedule(net: Decimal, paid_now: Decimal, count: int, first_due: date | None, admission: date) -> list[tuple[int, date, Decimal]]:
@@ -55,10 +63,10 @@ class InstallmentIn(In):
 
 
 def check_plan(rows: list[InstallmentIn], total: Decimal, earliest: date, field: str = "installments") -> None:
-    """16 Nov (client): installment dates and amounts are set by hand. Rules: 1-8 rows, each amount above zero,
+    """16 Nov (client): installment dates and amounts are set by hand. Rules: 1 to MAX_INSTALLMENTS rows, each amount above zero,
     dates in order and not before the admission date, and together exactly the amount still to be paid."""
-    if not 1 <= len(rows) <= 8:
-        raise bad("INSTALLMENTS_REQUIRED", "Choose 1 to 8 installments for the outstanding balance.", field)
+    if not 1 <= len(rows) <= MAX_INSTALLMENTS:
+        raise bad("INSTALLMENTS_REQUIRED", f"Choose 1 to {MAX_INSTALLMENTS} installments for the outstanding balance.", field)
     if any(r.amount <= 0 for r in rows):
         raise bad("INSTALLMENT_AMOUNT_INVALID", "Every installment needs an amount above zero.", field)
     if any(r.due_date < earliest for r in rows):
@@ -73,16 +81,22 @@ def check_plan(rows: list[InstallmentIn], total: Decimal, earliest: date, field:
 # ----------------------------------------------------------------- admission
 
 
+FullName = Annotated[PersonName(160), Field(min_length=3)]  # Module 01 name rule; at least 3 characters as before
+
+
 class AdmissionIn(In):
-    full_name: Str(160, 3)
-    guardian_name: Str(160)
+    """title, parent_mobile and education_qualification are taken from the enquiry when they are not sent (null clears them)."""
+    full_name: FullName
+    title: Title | None = None
+    guardian_name: OptStr(160) = None  # no longer on the form; accepted from older clients
     dob: date
-    gender: Literal["Male", "Female"]
+    gender: Literal["Male", "Female"]  # 'Other' waits for decision R2 (ADM-08)
     mobile: Mobile
+    parent_mobile: OptMobile = None
     whatsapp_number: OptMobile = None  # omitted -> same as mobile
-    email: OptEmail = None
+    email: OptEmail = None  # no longer on the form; accepted from older clients
     address: Str(2000)
-    education_qualification: OptStr(200) = None
+    education_qualification: OptQualification = None
     remark: OptText = None
     course_id: int
     course_subtype_id: int | None = None  # older clients: one sub-type
@@ -92,9 +106,9 @@ class AdmissionIn(In):
     paid_now: Money = ZERO
     payment_mode: PayMode | None = None
     payment_reference: OptStr(150) = None
-    installment_count: int = Field(0, ge=0, le=8)
+    installment_count: int = Field(0, ge=0, le=MAX_INSTALLMENTS)
     first_due_date: date | None = None
-    installments: list[InstallmentIn] | None = Field(None, max_length=8)  # hand-set plan; replaces count + first date
+    installments: list[InstallmentIn] | None = Field(None, max_length=MAX_INSTALLMENTS)  # hand-set plan; replaces count + first date
     # QA-08 (approved 26 Nov 2026): the Admin confirms a second admission with the same mobile in the same course
     duplicate_override_reason: Reason | None = None
 
@@ -167,7 +181,8 @@ def duplicate_admissions(db: Session, mobile: str, course_id: int) -> list[dict]
     return [{"code": c, "name": n, "admission_date": d.isoformat(), "status": st} for c, n, d, st in rows]
 
 
-def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, idempotency_key: str | None = None) -> dict:
+def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, idempotency_key: str | None = None,
+          photo: student_photo.Photo | None = None) -> dict:
     # Module 01: a soft-deleted enquiry can't be admitted (the row lock re-checks deleted_at against a concurrent delete).
     e = db.scalars(select(Enquiry).where(Enquiry.enquiry_code == enquiry_code, Enquiry.deleted_at.is_(None)).with_for_update()).first()
     if e is None:
@@ -186,10 +201,13 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
         raise conflict("ENQUIRY_ALREADY_CONVERTED", "This enquiry is already converted to a student.")
     if e.status == "Not Interested":  # Module 02: a closed enquiry is reopened by the Admin before it can be admitted
         raise conflict("ENQUIRY_CLOSED", "This enquiry is closed as Not Interested. Ask the Admin to reopen it first.")
-    if e.course_id and e.course_id != body.course_id:
-        raise bad("COURSE_MISMATCH", "The admission course must match the enquiry course.", "course_id")
-    chosen = check_subtypes(db, body.course_id, wanted_subtypes(body.course_subtype_ids, body.course_subtype_id))
+    if body.title and GENDER_BY_TITLE[body.title] != body.gender:
+        raise bad("GENDER_TITLE_MISMATCH", f"{body.title} means {GENDER_BY_TITLE[body.title]}.", "gender")
+    # Module 03 (client, ADM-04): any active course may be chosen here. The enquiry keeps the course asked for.
     course = get_course(db, body.course_id)
+    if not course.is_active:
+        raise bad("COURSE_INACTIVE", "Choose an active course.", "course_id")
+    chosen = check_subtypes(db, course.id, wanted_subtypes(body.course_subtype_ids, body.course_subtype_id))
     slot = valid_slot(db, body.time_slot_id, course.id, [st.id for st in chosen])
     fee = admission_fee(course, chosen)
     if fee > Decimal("9999999999.99"):
@@ -206,8 +224,8 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
             raise bad("INSTALLMENTS_NOT_NEEDED", "No installments are needed when the full fee is paid now.", "installments")
         if rest > 0:
             check_plan(body.installments, rest, t)
-    elif rest > 0 and not 1 <= body.installment_count <= 8:
-        raise bad("INSTALLMENTS_REQUIRED", "Choose 1 to 8 installments for the outstanding balance.", "installment_count")
+    elif rest > 0 and not 1 <= body.installment_count <= MAX_INSTALLMENTS:
+        raise bad("INSTALLMENTS_REQUIRED", f"Choose 1 to {MAX_INSTALLMENTS} installments for the outstanding balance.", "installment_count")
     if rest == 0 and body.installment_count:
         raise bad("INSTALLMENTS_NOT_NEEDED", "No installments are needed when the full fee is paid now.", "installment_count")
     if body.installments is not None:
@@ -237,10 +255,14 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     if duplicates and not user.is_admin:
         raise AppError(403, "DUPLICATE_OVERRIDE_ADMIN_ONLY", "Only the Admin can confirm an admission that matches an existing one.")
 
+    sent = body.model_fields_set  # not sent by an older client: keep what the enquiry already holds
+    title = body.title if "title" in sent else e.title if GENDER_BY_TITLE.get(e.title) == body.gender else None
+    parent_mobile = body.parent_mobile if "parent_mobile" in sent else e.parent_mobile
+    qualification = body.education_qualification if "education_qualification" in sent else e.education_qualification
     s = Student(
-        student_code=next_code(db, "STUDENT"), enquiry_id=e.id, full_name=body.full_name, guardian_name=body.guardian_name, dob=body.dob,
+        title=title, parent_mobile=parent_mobile, student_code=next_code(db, "STUDENT"), enquiry_id=e.id, full_name=body.full_name, guardian_name=body.guardian_name, dob=body.dob,
         gender=body.gender, mobile=body.mobile, whatsapp_number=body.whatsapp_number or body.mobile, email=body.email, address=body.address,
-        education_qualification=body.education_qualification, remark=body.remark, reference=e.reference, course=course,
+        education_qualification=qualification, remark=body.remark, reference=e.reference, course=course,
         course_subtype_id=chosen[0].id if chosen else None, time_slot=slot, admission_date=t, status="Active", agreed_fee=fee,
         discount=body.discount, net_fee=net, created_by=user.id)  # an enquiry's old Aadhaar is never copied (25 Nov)
     s.subtypes = chosen
@@ -251,8 +273,16 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     db.add_all(installments)
     old = e.status
     e.status, e.handling_staff_id = "Converted", user.id
-    db.add(EnquiryActivity(enquiry_id=e.id, actor_id=user.id, old_status=old, new_status="Converted", note=f"Student {s.student_code} created"))
-    audit(db, user.id, "ENQUIRY_CONVERTED", "Enquiry", e.enquiry_code, f"{e.enquiry_code} converted to {s.student_code}")
+    asked = e.course.name if e.course_id else None
+    changed = e.course_id is not None and e.course_id != course.id
+    note = (f"Course changed at admission: {asked} (enquiry) to {course.name} (admitted)" if changed
+            else f"Admitted to {course.name}" + ("" if asked else " (the enquiry had no course)"))
+    db.add(EnquiryActivity(enquiry_id=e.id, actor_id=user.id, old_status=old, new_status="Converted", note=f"Student {s.student_code} created. {note}"))
+    audit(db, user.id, "ENQUIRY_CONVERTED", "Enquiry", e.enquiry_code, f"{e.enquiry_code} converted to {s.student_code}",
+          {"course_asked": asked}, {"course_admitted": course.name, "student": s.student_code})
+    if changed:
+        audit(db, user.id, "ADMISSION_COURSE_CHANGED", "Student", s.student_code, f"Course changed at admission from {asked} to {course.name}",
+              {"course": asked}, {"course": course.name, "enquiry": e.enquiry_code})
     if duplicates:
         audit(db, user.id, "ADMISSION_DUPLICATE_OVERRIDE", "Student", s.student_code,
               f"Admin confirmed {s.student_code} despite {len(duplicates)} admission(s) with the same mobile in {course.code}",
@@ -266,7 +296,11 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
                                                 idempotency_key, new_installments=installments)
     else:
         fees = summarize_installments(s, t, installments)
-    db.commit()
+    with student_photo.saved(db, photo, user.id) as file_id:  # last step: a failed admission leaves no file behind
+        if file_id:
+            s.photo_file_id = file_id
+            audit(db, user.id, "STUDENT_PHOTO_ADDED", "Student", s.student_code, f"Photo added for {s.full_name}")
+        db.commit()
     return {"student": student_out(s), "fees": fees, "capacity_warning": warn,
             "payment": payment_out(payment, receipt.receipt_code, s, {user.id: user.full_name}) if payment else None,
             "receipt": receipt_out(receipt, payment, s) if receipt else None, "replayed": False}
@@ -280,7 +314,7 @@ class StudentCreateIn(AdmissionIn):
 def create_student(body: StudentCreateIn, idempotency_key: str | None = Header(None, alias="Idempotency-Key", max_length=120),
                    db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.create"))):
     """Admission always starts from an enquiry (students.enquiry_id is NOT NULL UNIQUE)."""
-    return admit(db, body.enquiry_code, AdmissionIn(**body.model_dump(exclude={"enquiry_code"})), user, idempotency_key)
+    return admit(db, body.enquiry_code, AdmissionIn(**body.model_dump(exclude={"enquiry_code"}, exclude_unset=True)), user, idempotency_key)
 
 
 # ----------------------------------------------------------------- read
@@ -289,8 +323,9 @@ def create_student(body: StudentCreateIn, idempotency_key: str | None = Header(N
 def student_out(s: Student) -> dict:
     slot = s.time_slot
     return {
-        "code": s.student_code, "full_name": s.full_name, "guardian_name": s.guardian_name, "dob": s.dob, "gender": s.gender,
-        "mobile": s.mobile, "whatsapp_number": s.whatsapp_number, "email": s.email, "address": s.address,
+        "code": s.student_code, "title": s.title, "full_name": s.full_name, "guardian_name": s.guardian_name, "dob": s.dob, "gender": s.gender,
+        "photo_version": s.photo_file_id,  # null = no photo; changes when the photo is replaced (GET /students/{code}/photo)
+        "mobile": s.mobile, "parent_mobile": s.parent_mobile, "whatsapp_number": s.whatsapp_number, "email": s.email, "address": s.address,
         "education_qualification": s.education_qualification,
         "reference": s.reference, "remark": s.remark, "status": s.status, "admission_date": s.admission_date,
         "course": {"id": s.course.id, "code": s.course.code, "name": s.course.name,
@@ -315,11 +350,11 @@ def get_student(db: Session, code: str, lock: bool = False, archived_ok: bool = 
 
 
 def search_filter(q: str):
-    """Name, guardian, mobile, Student ID. (Aadhaar search removed 25 Nov 2026.)"""
+    """Name, guardian, mobile, parent number, Student ID. (Aadhaar search removed 25 Nov 2026.)"""
     conds = [Student.full_name.ilike(like(q)), Student.guardian_name.ilike(like(q)), Student.student_code.ilike(like(q))]
     digits = re.sub(r"\D", "", q)
     if digits:
-        conds.append(Student.mobile.like(like(digits)))
+        conds += [Student.mobile.like(like(digits)), Student.parent_mobile.like(like(digits))]
     return or_(*conds)
 
 
@@ -384,7 +419,8 @@ def student_profile(code: str, db: Session = Depends(get_db), user: CurrentUser 
     )
     activity.sort(key=lambda a: a["at"], reverse=True)
     fees = fee_summary(db, s, today()) if can_view_fees else None
-    return {"student": student_out(s), "fees": fees, "payments": payments,
+    asked = db.execute(select(Enquiry.enquiry_code, Course.name).outerjoin(Course, Course.id == Enquiry.course_id).where(Enquiry.id == s.enquiry_id)).one()
+    return {"student": student_out(s), "enquiry": {"code": asked[0], "course": asked[1]}, "fees": fees, "payments": payments,
             "receipts": [{"receipt_no": receipt, "issued_at": issued, "amount": money(x.amount)}
                          for x, receipt, issued in rows if receipt and x.status == "Valid"],
             "last_reminded_at": reminders[0].opened_at if reminders else None, "activity": activity}
@@ -394,22 +430,24 @@ def student_profile(code: str, db: Session = Depends(get_db), user: CurrentUser 
 
 
 class StudentPatch(In):
-    full_name: Str(160, 3) | None = None
-    guardian_name: Str(160) | None = None
+    full_name: FullName | None = None
+    title: Title | None = None
+    guardian_name: OptStr(160) = None
     dob: date | None = None
     gender: Literal["Male", "Female"] | None = None
     mobile: OptMobile = None
+    parent_mobile: OptMobile = None
     whatsapp_number: OptMobile = None
     email: OptEmail = None
     address: Str(2000) | None = None
     course_subtype_id: int | None = None
     course_subtype_ids: list[int] | None = Field(None, max_length=20)
-    education_qualification: OptStr(200) = None
+    education_qualification: OptQualification = None
     reference: OptText = None
     remark: OptText = None
 
 
-REQUIRED_ON_PATCH = {"full_name", "guardian_name", "dob", "gender", "mobile", "address"}
+REQUIRED_ON_PATCH = {"full_name", "dob", "gender", "mobile", "address"}
 
 
 @router.patch("/students/{code}")
@@ -421,6 +459,11 @@ def update_student(code: str, body: StudentPatch, db: Session = Depends(get_db),
             raise bad("FIELD_REQUIRED", f"{k.replace('_', ' ').capitalize()} is required.", k)
     if data.get("dob") and data["dob"] >= today():
         raise bad("INVALID_DOB", "Date of birth must be in the past.", "dob")
+    if data.get("title"):
+        if data.setdefault("gender", GENDER_BY_TITLE[data["title"]]) != GENDER_BY_TITLE[data["title"]]:
+            raise bad("GENDER_TITLE_MISMATCH", f"{data['title']} means {GENDER_BY_TITLE[data['title']]}.", "gender")
+    elif data.get("gender") and s.title and GENDER_BY_TITLE[s.title] != data["gender"]:
+        data["title"] = None  # the gender was corrected, so the old title no longer fits
     subtype_change = None
     if "course_subtype_ids" in data or "course_subtype_id" in data:
         single = data.pop("course_subtype_id", None)
@@ -436,6 +479,40 @@ def update_student(code: str, body: StudentPatch, db: Session = Depends(get_db),
     if after:
         audit(db, user.id, "STUDENT_UPDATED", "Student", s.student_code, f"Details updated for {s.full_name}", before, after)
     db.commit()
+    return student_out(s)
+
+
+# ----------------------------------------------------------------- photo (Module 03)
+
+
+@router.get("/students/{code}/photo", dependencies=[Depends(limited("document"))])
+def get_photo(code: str, db: Session = Depends(get_db), _: CurrentUser = Depends(require("students.view"))):
+    """Signed-in users who may see students only. There is no public address for a photo."""
+    return Response(student_photo.read(db, get_student(db, code, archived_ok=True).photo_file_id), media_type="image/jpeg",
+                    headers={"Content-Disposition": 'inline; filename="student-photo.jpg"', "Cache-Control": "private, no-store"})
+
+
+@router.put("/students/{code}/photo", dependencies=[Depends(limited("upload"))])
+def set_photo(code: str, photo: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
+    ready = student_photo.prepare(photo)
+    s = get_student(db, code, lock=True)
+    with student_photo.saved(db, ready, user.id) as file_id:
+        action = ("STUDENT_PHOTO_CHANGED", "changed") if s.photo_file_id else ("STUDENT_PHOTO_ADDED", "added")
+        student_photo.retire(db, s.photo_file_id)
+        s.photo_file_id = file_id
+        audit(db, user.id, action[0], "Student", s.student_code, f"Photo {action[1]} for {s.full_name}")
+        db.commit()
+    return student_out(s)
+
+
+@router.delete("/students/{code}/photo")
+def remove_photo(code: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
+    s = get_student(db, code, lock=True)
+    if s.photo_file_id:
+        student_photo.retire(db, s.photo_file_id)
+        s.photo_file_id = None
+        audit(db, user.id, "STUDENT_PHOTO_REMOVED", "Student", s.student_code, f"Photo removed for {s.full_name}")
+        db.commit()
     return student_out(s)
 
 
@@ -517,7 +594,7 @@ def time_slot_history(code: str, db: Session = Depends(get_db), _: CurrentUser =
 
 
 class PlanIn(In):
-    installments: list[InstallmentIn] = Field(min_length=1, max_length=8)
+    installments: list[InstallmentIn] = Field(min_length=1, max_length=MAX_INSTALLMENTS)
     reason: OptText = None
 
 

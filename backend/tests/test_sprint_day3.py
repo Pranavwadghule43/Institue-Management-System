@@ -72,8 +72,9 @@ def test_d3_05_alert_counts_match_the_database_and_follow_permissions(admin, wor
     follow = [f for f in ok(admin.get("/dashboard/admin"))["fee_followups"] if f["code"] == world["student"]][0]
     assert follow["overdue_days"] == 5 and follow["whatsapp_number"] == "9123400011"
     blind = make_staff([])
-    assert ok(blind.get("/meta/notifications")) == {"overdue_fees": None, "urgent_jobs": None, "unpaid_bills": None, "recent_activity": []}
-    assert ok(blind.get("/meta/sidebar")) == {"fee_reminders": None, "open_jobs": None}
+    assert ok(blind.get("/meta/notifications")) == {"overdue_fees": None, "urgent_jobs": None, "unpaid_bills": None, "recent_activity": [],
+                                                        "followups_today": None, "followups_overdue": None}
+    assert ok(blind.get("/meta/sidebar")) == {"fee_reminders": None, "open_jobs": None, "enquiry_followups": None}
 
 
 # ----------------------------------------------------------------- D3-06 audit fields for sensitive actions

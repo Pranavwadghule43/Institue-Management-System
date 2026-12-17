@@ -53,9 +53,15 @@ def _counts(total: int, confirmed: int, pending: int, lost: int) -> dict:
 
 
 def by_course(db: Session, f: EnquiryFilters) -> list[dict]:
-    rows = db.execute(f.apply(select(Course.name, *_measures()).select_from(Enquiry).outerjoin(Course, Course.id == Enquiry.course_id))
+    rows = db.execute(f.apply(select(Course.id, Course.name, *_measures()).select_from(Enquiry).outerjoin(Course, Course.id == Enquiry.course_id))
                       .group_by(Course.id, Course.name)).all()
-    out = [{"course": name or "Undecided"} | _counts(*c) for name, *c in rows]
+    # Module 03: a student may be admitted to another course than the enquiry asked for. Both are shown, neither is rewritten.
+    admitted = {cid: (name, n) for cid, name, n in db.execute(
+        f.apply(select(Course.id, Course.name, func.count()).select_from(Enquiry)
+                .join(Student, and_(Student.enquiry_id == Enquiry.id, Student.deleted_at.is_(None))).join(Course, Course.id == Student.course_id))
+        .group_by(Course.id, Course.name))}
+    out = [{"course": name or "Undecided"} | _counts(*c) | {"admitted": admitted.pop(cid, (None, 0))[1]} for cid, name, *c in rows]
+    out += [{"course": name} | _counts(0, 0, 0, 0) | {"admitted": n} for name, n in admitted.values()]
     return sorted(out, key=lambda r: (-r["enquiries"], r["course"]))
 
 
@@ -166,7 +172,9 @@ class Report:
 
 CONVERSION_NOTE = "Admission confirmed counts linked student records (not archived), never the status text. Conversion % = confirmed / enquiries."
 REPORTS: dict[str, Report] = {
-    "course": Report("Course-wise enquiries", [("course", "Course", "text"), *COUNTS], by_course, CONVERSION_NOTE),
+    "course": Report("Course-wise enquiries", [("course", "Course", "text"), *COUNTS, ("admitted", "Admitted to this course", "int")], by_course,
+                     "Enquiries, Admission confirmed and Conversion % follow the course asked for in the enquiry. Admitted to this course counts the course "
+                     "the student finally joined, which can be changed at admission. " + CONVERSION_NOTE),
     "monthly": Report("Monthly enquiries and conversion", [("month", "Month", "text"), *COUNTS, ("admissions", "Admissions in month", "int")], monthly,
                       "Conversion % follows the enquiries made in that month. Admissions in month counts admission dates, whenever the enquiry was made."),
     "status": Report("Enquiry status summary", [("status", "Status", "text"), ("enquiries", "Enquiries", "int"), ("share", "Share %", "pct")], by_status, CONVERSION_NOTE),

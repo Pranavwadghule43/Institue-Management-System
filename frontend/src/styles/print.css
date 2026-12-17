@@ -188,6 +188,10 @@
   grid-template-columns: repeat(4, 1fr);
   gap: 2.5mm 5mm;
 }
+.doc__boxes--five {
+  grid-template-columns: repeat(5, 1fr);
+  column-gap: 2.5mm;
+}
 .doc__box {
   display: grid;
   border: 1px solid #222;

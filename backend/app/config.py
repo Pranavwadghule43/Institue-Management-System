@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     institute_timezone: str = "Asia/Kolkata"
     file_storage_root: str = "./storage"
     max_upload_mb: int = 5
+    student_photo_max_mb: int = Field(2, ge=1, le=10)  # Module 03; the browser shrinks photos before it sends them
     log_level: str = "INFO"
     expose_docs: bool | None = None  # default: on outside production
 

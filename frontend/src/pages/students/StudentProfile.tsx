@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import {
-  Avatar, Badge, Confirm, Drawer, Empty, FeeStateBadge, Field, InstBadge, LoadError, Menu, PageHeader, Panel, Progress, SkeletonRows, StatusDot, Tabs,
+  Badge, Confirm, Drawer, Empty, FeeStateBadge, Field, InstBadge, LoadError, Menu, PageHeader, Panel, Progress, SkeletonRows, StatusDot, Tabs,
 } from '../../components/ui';
 import { api, useQuery, write } from '../../api/client';
 import type { FeeSummary, Payment, Ref, Student, TimeSlot } from '../../api/types';
@@ -15,10 +15,14 @@ import NotFound from '../NotFound';
 import { PlanEditor, planError, type PlanRow } from '../../components/PlanEditor';
 import { SubtypeChecks } from '../../components/SubtypeChecks';
 import { eligibleTimeSlots } from '../../lib/schedule';
+import { PhotoPicker, StudentPhoto, useStudentPhoto, type PickedPhoto } from '../../components/StudentPhoto';
+import { EDUCATION_OPTIONS, OTHER, TITLES, joinOption, optionLabel, splitOption, type Gender, type Title } from '../../lib/enquiry';
+import { studentErrors, withGender, withTitle, type StudentFields } from '../../lib/admission';
+import { cleanName, normalizeMobile } from '../../lib/validation';
 
 type Tab = 'overview' | 'fees' | 'receipts' | 'activity';
 interface Activity { at: string; type: string; title: string; by: Ref | null; ref?: string | null; note?: string | null; action?: string }
-interface Profile { student: Student; fees: FeeSummary | null; payments: Payment[]; receipts: { receipt_no: string; issued_at: string; amount: string }[]; last_reminded_at: string | null; activity: Activity[] }
+interface Profile { student: Student; enquiry: { code: string; course: string | null }; fees: FeeSummary | null; payments: Payment[]; receipts: { receipt_no: string; issued_at: string; amount: string }[]; last_reminded_at: string | null; activity: Activity[] }
 
 export default function StudentProfile() {
   const { id } = useParams();
@@ -46,10 +50,10 @@ export default function StudentProfile() {
 
       <section className="panel" style={{ marginBottom: 18 }}>
         <div className="profile-head">
-          <Avatar name={s.full_name} size="xl" />
+          <StudentPhoto code={s.code} name={s.full_name} version={s.photo_version} />
           <div className="profile-head__meta">
             <h1>
-              {s.full_name} <StatusDot s={s.status} /> {fees && <FeeStateBadge s={fees.fee_state} />}
+              {s.title && `${s.title} `}{s.full_name} <StatusDot s={s.status} /> {fees && <FeeStateBadge s={fees.fee_state} />}
             </h1>
             <div className="profile-head__facts">
               <span className="id">{s.code}</span>
@@ -157,18 +161,20 @@ export default function StudentProfile() {
             <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
               <Panel title="Personal details">
                 <dl className="kv-list">
-                  <dt>Father / guardian</dt>
-                  <dd>{s.guardian_name}</dd>
+                  {s.guardian_name && <><dt>Father / guardian</dt><dd>{s.guardian_name}</dd></>}
                   <dt>Date of birth</dt>
                   <dd>{date(s.dob)}</dd>
                   <dt>Gender</dt>
                   <dd>{s.gender ?? '—'}</dd>
-                  <dt>Mobile</dt>
+                  <dt>Student mobile</dt>
                   <dd className="num">{s.mobile}</dd>
+                  <dt>Parent mobile</dt>
+                  <dd className="num">{s.parent_mobile || <span className="muted">—</span>}</dd>
                   <dt>WhatsApp</dt>
                   <dd className="num">{s.whatsapp_number && s.whatsapp_number !== s.mobile ? s.whatsapp_number : <span className="muted">Same as mobile</span>}</dd>
-                  <dt>Email</dt>
-                  <dd>{s.email || <span className="muted">—</span>}</dd>
+                  <dt>Education</dt>
+                  <dd>{optionLabel(s.education_qualification, EDUCATION_OPTIONS)}</dd>
+                  {s.email && <><dt>Email</dt><dd>{s.email}</dd></>}
                   <dt>Address</dt>
                   <dd>{s.address}</dd>
                 </dl>
@@ -177,6 +183,12 @@ export default function StudentProfile() {
                 <dl className="kv-list">
                   <dt>Course</dt>
                   <dd>{s.course.name}</dd>
+                  {data.enquiry.course !== s.course.name && (
+                    <>
+                      <dt>Asked for in enquiry</dt>
+                      <dd>{data.enquiry.course ?? 'Undecided'} <span className="id">{data.enquiry.code}</span></dd>
+                    </>
+                  )}
                   {s.course_subtypes?.length > 0 && (
                     <>
                       <dt>{s.course_subtypes.length === 1 ? 'Sub-type' : 'Sub-types'}</dt>
@@ -329,28 +341,56 @@ function ReasonDialog({ open, onClose, title, body, required, confirmLabel, run 
 
 function EditStudent({ open, s, onClose }: { open: boolean; s: Student; onClose: () => void }) {
   const { toast } = useApp();
-  const init = () => ({ full_name: s.full_name, guardian_name: s.guardian_name, dob: s.dob, gender: s.gender ?? 'Male', mobile: s.mobile,
-    whatsapp_number: s.whatsapp_number ?? '', email: s.email ?? '', address: s.address });
+  const init = (): StudentFields & { guardian: string; email: string } => {
+    const edu = splitOption(s.education_qualification, EDUCATION_OPTIONS);
+    const sameWa = !s.whatsapp_number || s.whatsapp_number === s.mobile;
+    return { title: s.title ?? '', name: s.full_name, gender: (s.gender as Gender | null) ?? '', dob: s.dob, phone: s.mobile, parent: s.parent_mobile ?? '', sameWa,
+      whatsapp: sameWa ? '' : s.whatsapp_number!, address: s.address, education: edu.choice, educationOther: edu.custom, guardian: s.guardian_name ?? '', email: s.email ?? '' };
+  };
   const [f, setF] = useState(init);
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   // sub-types are only sent when changed, so an edit never drops one that was made inactive later
   const [subs, setSubs] = useState<number[] | null>(null);
+  const [photo, setPhoto] = useState<PickedPhoto | null>();  // undefined = not touched, null = remove
+  const stored = useStudentPhoto(s.code, open ? s.photo_version : null);
+  useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
   useEffect(() => {
     if (open) {
       setF(init());
       setSubs(null);
+      setPhoto(undefined);
       setErrs({});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-  const set = (k: keyof ReturnType<typeof init>, v: string) => setF((x) => ({ ...x, [k]: v }));
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
   const save = async () => {
+    if (busy) return;
+    // Only what changed is checked and sent, so an older value the new rules would refuse never blocks another edit.
+    const mobile = normalizeMobile(f.phone) ?? f.phone;
+    const after: Record<string, unknown> = {
+      full_name: cleanName(f.name), title: f.title || null, gender: f.gender || null, dob: f.dob, mobile, parent_mobile: normalizeMobile(f.parent) ?? (f.parent.trim() || null),
+      whatsapp_number: f.sameWa ? mobile : normalizeMobile(f.whatsapp) ?? f.whatsapp, address: f.address.trim(), education_qualification: joinOption(f.education, f.educationOther),
+      guardian_name: f.guardian.trim() || null, email: f.email.trim() || null,
+    };
+    const before: Record<string, unknown> = { ...s, whatsapp_number: s.whatsapp_number ?? s.mobile };
+    const body = Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== (before[k] ?? null)));
+    if (subs !== null) body.course_subtype_ids = subs;
+    const found = studentErrors(f, iso(new Date()));
+    const apiName: Record<string, string> = { name: 'full_name', gender: 'gender', dob: 'dob', phone: 'mobile', parent: 'parent_mobile', whatsapp: 'whatsapp_number', address: 'address', education: 'education_qualification' };
+    const problems = Object.fromEntries(Object.entries(found).map(([k, v]) => [apiName[k], v]).filter(([k]) => k in body || (k === 'education_qualification' && f.education === OTHER)));
+    setErrs(problems);
+    if (Object.keys(problems).length) return;
     setBusy(true);
     try {
-      const body: Record<string, unknown> = { ...f, whatsapp_number: f.whatsapp_number || f.mobile };
-      if (subs !== null) body.course_subtype_ids = subs;
-      await write(api(`/students/${s.code}`, { method: 'PATCH', body }));
+      if (Object.keys(body).length) await api(`/students/${s.code}`, { method: 'PATCH', body });
+      if (photo) {
+        const form = new FormData();
+        form.append('photo', photo.file);
+        await api(`/students/${s.code}/photo`, { method: 'PUT', body: form });
+      } else if (photo === null && s.photo_version) await api(`/students/${s.code}/photo`, { method: 'DELETE' });
+      await write(Promise.resolve()); // reload what is on screen
       toast('success', 'Student updated');
       onClose();
     } catch (e) {
@@ -364,13 +404,23 @@ function EditStudent({ open, s, onClose }: { open: boolean; s: Student; onClose:
     <Drawer open={open} onClose={onClose} title="Edit student" sub={`${s.code} · course and fees can’t be changed here`}
       foot={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{busy && <span className="spinner" />}Save changes</button></>}>
       <div className="form-grid">
-        <Field label="Full name" required className="span-2" error={errs.full_name} htmlFor="e-name"><input id="e-name" className="input" value={f.full_name} onChange={(e) => set('full_name', e.target.value)} /></Field>
-        <Field label="Father / guardian" required error={errs.guardian_name} htmlFor="e-g"><input id="e-g" className="input" value={f.guardian_name} onChange={(e) => set('guardian_name', e.target.value)} /></Field>
+        <PhotoPicker url={photo ? photo.url : photo === null ? undefined : stored} name={f.name} onChange={setPhoto} error={errs.photo} />
+        <Field label="Title" error={errs.title} htmlFor="e-title"><select id="e-title" className="select" value={f.title} onChange={(e) => setF((x) => withTitle(x, e.target.value as Title | ''))}><option value="">Select</option>{TITLES.map((t) => <option key={t}>{t}</option>)}</select></Field>
+        <Field label="Full name" required error={errs.full_name} htmlFor="e-name"><input id="e-name" className="input" value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>
         <Field label="Date of birth" required error={errs.dob} htmlFor="e-dob"><input id="e-dob" type="date" className="input" max={iso(new Date())} value={f.dob} onChange={(e) => set('dob', e.target.value)} /></Field>
-        <Field label="Gender" htmlFor="e-gen"><select id="e-gen" className="select" value={f.gender} onChange={(e) => set('gender', e.target.value)}><option>Male</option><option>Female</option></select></Field>
-        <Field label="Mobile" required error={errs.mobile} htmlFor="e-m"><input id="e-m" className="input num" value={f.mobile} onChange={(e) => set('mobile', e.target.value)} /></Field>
-        <Field label="WhatsApp number" error={errs.whatsapp_number} hint="Blank = same as mobile" htmlFor="e-wa"><input id="e-wa" className="input num" value={f.whatsapp_number} onChange={(e) => set('whatsapp_number', e.target.value)} /></Field>
-        <Field label="Email" error={errs.email} htmlFor="e-em"><input id="e-em" className="input" value={f.email} onChange={(e) => set('email', e.target.value)} /></Field>
+        <Field label="Gender" error={errs.gender} htmlFor="e-gen"><select id="e-gen" className="select" value={f.gender} onChange={(e) => setF((x) => withGender(x, e.target.value as Gender))}>{!f.gender && <option value="">Select</option>}<option>Male</option><option>Female</option></select></Field>
+        <Field label="Student mobile" required error={errs.mobile} htmlFor="e-m"><input id="e-m" className="input num" value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
+        <Field label="Parent mobile" error={errs.parent_mobile} htmlFor="e-pm"><input id="e-pm" className="input num" value={f.parent} onChange={(e) => set('parent', e.target.value)} /></Field>
+        <Field label="WhatsApp number" error={errs.whatsapp_number} htmlFor="e-wa">
+          <input id="e-wa" className="input num" disabled={f.sameWa} value={f.sameWa ? f.phone : f.whatsapp} onChange={(e) => set('whatsapp', e.target.value)} />
+          <label className="check" style={{ marginTop: 2 }}><input type="checkbox" checked={f.sameWa} onChange={(e) => set('sameWa', e.target.checked)} /> Same as student mobile</label>
+        </Field>
+        <Field label="Education qualification" error={errs.education_qualification} htmlFor="e-edu">
+          <select id="e-edu" className="select" value={f.education} onChange={(e) => set('education', e.target.value)}><option value="">Select</option>{EDUCATION_OPTIONS.map((o) => <option key={o}>{o}</option>)}</select>
+          {f.education === OTHER && <input className="input" style={{ marginTop: 6 }} aria-label="Other qualification" placeholder="Type the qualification" maxLength={200} value={f.educationOther} onChange={(e) => set('educationOther', e.target.value)} />}
+        </Field>
+        {s.guardian_name && <Field label="Father / guardian" hint="From an older record" error={errs.guardian_name} htmlFor="e-g"><input id="e-g" className="input" value={f.guardian} onChange={(e) => set('guardian', e.target.value)} /></Field>}
+        {s.email && <Field label="Email" hint="From an older record" error={errs.email} htmlFor="e-em"><input id="e-em" className="input" value={f.email} onChange={(e) => set('email', e.target.value)} /></Field>}
         <Field label="Address" required className="span-2" error={errs.address} htmlFor="e-addr"><textarea id="e-addr" className="textarea" rows={2} value={f.address} onChange={(e) => set('address', e.target.value)} /></Field>
         <SubtypeChecks courseId={open ? s.course.id : null} value={subs ?? s.course_subtypes.map((x) => x.id)} onChange={setSubs} error={errs.course_subtype_ids ?? errs.course_subtype_id} />
       </div>

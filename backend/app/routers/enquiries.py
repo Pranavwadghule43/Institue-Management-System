@@ -13,7 +13,7 @@ import io
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -21,9 +21,10 @@ from pydantic import Field, field_validator, model_validator
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
+from .. import student_photo
 from ..common import (
-    In, Mobile, OptEmail, OptMobile, OptOptionText, OptStr, OptText, Paging, PersonName, Reason, apply_changes, audit,
-    bounds, like, local_date, next_code, now, paginate, paging, today, user_names, user_ref,
+    GENDER_BY_TITLE, In, Mobile, OptEmail, OptMobile, OptOptionText, OptQualification, OptStr, OptText, Paging, PersonName, Reason, Title,
+    apply_changes, audit, bounds, like, local_date, next_code, now, paginate, paging, today, user_names, user_ref,
 )
 from ..config import settings
 from ..db import get_db
@@ -42,7 +43,6 @@ OpenStatus = Literal["New", "Pending", "Follow-Up"]
 # Module 01 option lists (client document, page 1). Kept in code like PAY_MODES: fixed lists, no master table needed.
 # Mirrored in frontend/src/lib/enquiry.ts. "Other" itself is never stored: the custom text typed for it is.
 TITLES = ("Mr.", "Mrs.", "Miss")
-GENDER_BY_TITLE = {"Mr.": "Male", "Mrs.": "Female", "Miss": "Female"}
 EDUCATION_OPTIONS = ("5th Std.", "6th Std.", "7th Std.", "8th Std.", "9th Std.", "SSC", "11th Std.", "HSC (Arts)",
                      "HSC (Commerce)", "HSC (Science)", "Diploma", "Graduate", "Post Graduate")
 SOURCE_OPTIONS = ("Student", "Friends", "Family", "Hoarding", "Center Board", "Pamphlet", "Poster", "WhatsApp", "Facebook",
@@ -91,10 +91,10 @@ def view_count(view: str):
 
 class _Fields(In):
     """Fields shared by create and edit. Title, gender and the Module 01 fields are optional for older clients."""
-    title: Literal["Mr.", "Mrs.", "Miss"] | None = None
+    title: Title | None = None
     gender: Literal["Male", "Female"] | None = None  # 'Other' waits for decision R2 (ADM-08)
     parent_mobile: OptMobile = None
-    education_qualification: OptOptionText(200) = None
+    education_qualification: OptQualification = None
     source: OptOptionText(160) = None
     reference: OptOptionText(160) = None  # deprecated alias of source (clients before Module 01)
     next_follow_up_date: date | None = None
@@ -106,7 +106,7 @@ class _Fields(In):
     course_subtype_id: int | None = None
     course_subtype_ids: list[int] | None = Field(None, max_length=20)  # 16 Nov: several sub-types
 
-    @field_validator("education_qualification", "source", "reference")
+    @field_validator("source", "reference")
     @classmethod
     def _typed_other(cls, v):
         if v is not None and v.casefold() == "other":
@@ -684,6 +684,15 @@ def message_opened(code: str, body: MessageOpenedIn, db: Session = Depends(get_d
     audit(db, user.id, "ENQUIRY_MESSAGE_OPENED", "Enquiry", e.enquiry_code, note)
     db.commit()
     return {"logged": True}
+
+
+@router.post("/{code}/convert-with-photo", status_code=201, dependencies=[Depends(limited("upload"))])
+def convert_with_photo(code: str, data: str = Form(max_length=40_000, description="The same JSON as POST /enquiries/{code}/convert"),
+                       photo: UploadFile = File(...), idempotency_key: str | None = Header(None, alias="Idempotency-Key", max_length=120),
+                       db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.create"))):
+    """Admission and photo in one request: either both are saved or neither is (Module 03)."""
+    body = AdmissionIn.model_validate_json(data)
+    return admit(db, code, body, user, idempotency_key, student_photo.prepare(photo))
 
 
 @router.post("/{code}/convert", status_code=201)

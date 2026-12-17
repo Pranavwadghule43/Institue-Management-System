@@ -61,7 +61,8 @@ const MARATHI_DIGITS = '०१२३४५६७८९';
 const mr = (n: number) => String(n).replace(/\d/g, (d) => MARATHI_DIGITS[Number(d)]);
 
 export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
-  const boxes = Array.from({ length: 8 }, (_, i) => r.installments[i]);
+  // The paper template has 8 boxes. Longer plans get a box for every installment, five to a row, so 10 need no extra height.
+  const boxes = Array.from({ length: Math.max(8, r.installments.length) }, (_, i) => r.installments[i]);
   return (
     <div className="doc-set">
       <article className="doc doc--receipt">
@@ -78,7 +79,7 @@ export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
           <div className="doc__fill"><b>The Sum Of Rs. (In Words)</b><span>{r.amountInWords}</span></div>
           <div className="doc__inst">
             <b>Fee Installments :</b>
-            <div className="doc__boxes">
+            <div className={`doc__boxes ${boxes.length > 8 ? 'doc__boxes--five' : ''}`}>
               {boxes.map((x, i) => (
                 <div className="doc__box" key={i}>
                   <span className={x ? '' : 'ph'}>{x ? dd(x.due_date) : 'Date'}</span>

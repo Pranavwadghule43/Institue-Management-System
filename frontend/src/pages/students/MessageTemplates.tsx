@@ -6,6 +6,7 @@ import { Badge, Empty, Field, LoadError, Modal, PageHeader, Panel, SkeletonRows,
 import { api, useQuery, write } from '../../api/client';
 import type { MessageTemplate, TemplateList } from '../../api/types';
 import { ago } from '../../lib/format';
+import { preparePicture } from '../../lib/picture';
 
 /** Admin only: the WhatsApp texts staff can choose for an enquiry. */
 export default function MessageTemplates() {
@@ -43,22 +44,6 @@ export default function MessageTemplates() {
       {edit && data && <TemplateForm template={edit === 'new' ? undefined : edit} placeholders={data.placeholders} max={data.body_max} close={() => setEdit(null)} />}
     </>
   );
-}
-
-const MAX_SIDE = 1600;
-/** Redraws the picture: smaller, upright, and without the hidden data of the camera (place, device). */
-async function preparePicture(file: File): Promise<File> {
-  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error('Choose a JPG or PNG picture.');
-  const img = await createImageBitmap(file).catch(() => { throw new Error('This picture can’t be read.'); });
-  const scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
-  const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * scale), height: Math.round(img.height * scale) });
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, c.width, c.height);
-  g.drawImage(img, 0, 0, c.width, c.height);
-  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.88));
-  if (!blob) throw new Error('This picture can’t be read.');
-  return new File([blob], `${file.name.replace(/\.[^.]+$/, '') || 'picture'}.jpg`, { type: 'image/jpeg' });
 }
 
 function TemplateForm({ template, placeholders, max, close }: { template?: MessageTemplate; placeholders: string[]; max: number; close: () => void }) {

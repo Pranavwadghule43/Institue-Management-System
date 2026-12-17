@@ -377,6 +377,7 @@ class Student(Base):
         CheckConstraint("discount >= 0", name="students_discount_check"),
         CheckConstraint("net_fee >= 0", name="students_net_fee_check"),
         CheckConstraint("status IN ('Active', 'Completed', 'Left')", name="students_status_check"),
+        CheckConstraint("title IS NULL OR title IN ('Mr.', 'Mrs.', 'Miss')", name="students_title_check"),  # Module 03
         Index("idx_students_course_slot", "course_id", "time_slot_id"),
         Index("idx_students_mobile", "mobile"),
     )
@@ -384,7 +385,7 @@ class Student(Base):
     student_code: Mapped[str] = mapped_column(String(40), unique=True)
     enquiry_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("enquiries.id"), unique=True)
     full_name: Mapped[str] = mapped_column(String(160))
-    guardian_name: Mapped[str] = mapped_column(String(160))
+    guardian_name: Mapped[str | None] = mapped_column(String(160))  # no longer asked for (Module 03); older values stay
     dob: Mapped[date] = mapped_column(Date)
     gender: Mapped[str | None] = mapped_column(String(40))
     mobile: Mapped[str] = mapped_column(String(20))
@@ -395,6 +396,9 @@ class Student(Base):
     # backend/sql/2026-11-26_aadhaar_final_removal.sql; nothing here may reintroduce them (tests/test_aadhaar_final.py).
     education_qualification: Mapped[str | None] = mapped_column(String(200))
     photo_file_id: Mapped[int | None] = fk("files.id")
+    # Module 03 (Dec 2026), sql/2026-12-16_admission_module_03.sql; copied from the enquiry at admission
+    title: Mapped[str | None] = mapped_column(String(10))
+    parent_mobile: Mapped[str | None] = mapped_column(String(20))
     course_id: Mapped[int] = fk("courses.id", nullable=False)
     course_subtype_id: Mapped[int | None] = fk("course_subtypes.id")
     time_slot_id: Mapped[int] = fk("time_slots.id", nullable=False)

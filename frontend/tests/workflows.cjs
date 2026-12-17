@@ -6,7 +6,7 @@ const esbuild = require('esbuild');
 
 function loadSource(source) {
   const filename = path.join(process.cwd(), source);
-  const result = esbuild.buildSync({ entryPoints: [filename], bundle: true, platform: 'node', format: 'cjs', write: false });
+  const result = esbuild.buildSync({ entryPoints: [filename], bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.png': 'empty' } });
   const compiled = new Module(filename, module);
   compiled.filename = filename;
   compiled.paths = module.paths;
@@ -57,7 +57,8 @@ test('WhatsApp numbers follow the fee-reminder rules and open the exact chat', (
 });
 
 const { admissionPrice } = loadSource('src/lib/admissionPricing.ts');
-const { evenPlan, planError, rebalance } = loadSource('src/components/PlanEditor.tsx');
+const { evenPlan, planError, rebalance, MAX_INSTALLMENTS } = loadSource('src/components/PlanEditor.tsx');
+const { FeeReceiptPrint } = loadSource('src/components/PrintDocs.tsx');
 
 test('admission pricing counts each configured subtype once and falls back to the course', () => {
   const first = { id: 1, fee: '4000.15' };
@@ -121,4 +122,35 @@ test('a fully paid admission needs no schedule and very small balances need fewe
   const rows = evenPlan(2, due, 0.03);
   assert.deepEqual(rows.map(({ amount }) => amount), [0.01, 0.02]);
   assert.equal(planError(rows, 0.03, due), null);
+});
+
+test('17 Dec: one to ten installments, always adding up to the balance', () => {
+  const due = '2027-01-31';
+  assert.equal(MAX_INSTALLMENTS, 10);
+  assert.deepEqual(evenPlan(10, due, 7000).map((r) => r.amount), Array(10).fill(700)); // fee 9000, 2000 paid today
+  for (const balance of [7000, 6999.93, 9000, 0.15]) {
+    for (const count of [1, 5, 9, 10]) {
+      const rows = evenPlan(count, due, balance);
+      assert.equal(rows.length, count);
+      assert.equal(rows.reduce((t, r) => t + Math.round(r.amount * 100), 0), Math.round(balance * 100));
+      assert.equal(planError(rows, balance, due), null);
+    }
+  }
+  assert.equal(planError(evenPlan(11, due, 7000), 7000, due), 'Choose 1 to 10 installments');
+});
+
+test('17 Dec: the printed receipt shows every installment and keeps the 8 boxes of shorter plans', () => {
+  const { createElement } = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const html = (count) => renderToStaticMarkup(createElement(FeeReceiptPrint, { r: {
+    receiptNo: 'RCP-1', issuedAt: '2026-12-17', studentName: 'Aarav Sharma', studentCode: 'UC-1', amountInWords: 'Two Thousand', amount: '2000.00',
+    installments: Array.from({ length: count }, (_, i) => ({ due_date: `2027-01-${String(i + 1).padStart(2, '0')}`, amount: `${701 + i}.00` })),
+    course: 'TALLY', totalCourseFee: '9000.00', paymentMode: 'Cash', balance: '7000.00', nextPaymentDate: '2027-01-01', inst: { name: 'Test' }, status: 'paid' } }));
+  const boxes = (text) => text.split('"doc__box"').length - 1;
+  for (const [count, shown] of [[0, 8], [3, 8], [8, 8], [9, 9], [10, 10], [12, 12]]) {
+    const text = html(count);
+    assert.equal(boxes(text), shown);
+    assert.equal(text.includes('doc__boxes--five'), count > 8);
+    for (let i = 0; i < count; i += 1) assert.ok(text.includes(String(701 + i)), `installment ${i + 1} of ${count}`);
+  }
 });

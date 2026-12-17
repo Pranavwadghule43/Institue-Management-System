@@ -70,12 +70,17 @@ export interface EnquiryActivity { at: string; by: Ref | null; action: string; o
   kind: string | null; contacted_at: string | null; contact_mode: string | null; outcome: string | null; lost_reason: string | null; next_follow_up_date: string | null }
 
 export interface StudentRow {
-  code: string; full_name: string; guardian_name: string; mobile: string; whatsapp_number: string; course: { id: number; code: string; name: string };
+  code: string; full_name: string; guardian_name: string | null; mobile: string; whatsapp_number: string; course: { id: number; code: string; name: string };
   time_slot: { id: number; name: string }; admission_date: string; status: StudentStatus; net_fee: Money; paid: Money; balance: Money;
   paid_pct: number; fee_state: FeeState; next_due: { due_date: string; amount: Money } | null; archived: boolean;
 }
 export interface Student {
-  code: string; full_name: string; guardian_name: string; dob: string; gender: string | null; mobile: string; whatsapp_number: string | null;
+  code: string; title: 'Mr.' | 'Mrs.' | 'Miss' | null; full_name: string;
+  /** No longer collected (Module 03); older students may still have a value. Same for email. */
+  guardian_name: string | null;
+  dob: string; gender: string | null; mobile: string; parent_mobile: string | null; whatsapp_number: string | null;
+  /** null = no photo; another number = another photo (GET /students/{code}/photo). */
+  photo_version: number | null;
   email: string | null; address: string; education_qualification: string | null; reference: string | null;
   remark: string | null; status: StudentStatus; admission_date: string;
   course: { id: number; code: string; name: string; duration_months: number | null }; course_subtype: { id: number; name: string } | null; course_subtypes: { id: number; name: string }[];
@@ -93,7 +98,7 @@ export interface Payment {
   reversed_by: Ref | null; reversed_at: string | null; reversal_reason: string | null;
 }
 export interface ReceiptSnapshot {
-  receipt_no: string; issued_at: string; student: { code: string; name: string; guardian: string; mobile: string };
+  receipt_no: string; issued_at: string; student: { code: string; name: string; guardian: string | null; mobile: string };
   course: { code: string; name: string }; course_subtype: string | null; time_slot: { name: string; timing: string; days: string };
   joining_date?: string; course_expiry_date?: string | null; installments?: { no: number; due_date: string; amount: Money }[]; total_course_fee?: Money;
   payment: { amount: Money; mode: PayMode; mode_label: string; reference: string | null; remarks: string | null; collected_by: string };
