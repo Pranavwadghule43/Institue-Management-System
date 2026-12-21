@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, literal, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from .. import student_photo
@@ -201,6 +201,33 @@ def source_kind(value: str | None) -> str | None:
     return None if not value else value if value in SOURCE_OPTIONS else "Other"
 
 
+# Module 05, decision N3 (approved 21 Dec 2026): reports treat sources that differ only in letter case or spacing as one
+# source. Only reports group them: the stored text is never changed and every record still shows what was typed. A listed
+# source is the exact dropdown value; anything else is a typed (custom) source, and the two kinds are never merged. No
+# spelling, synonym or translation matching. Grouping and filtering run in the database.
+def _squash(value):
+    """Whitespace runs made one space, outer spaces removed."""
+    return func.btrim(func.regexp_replace(value, r"\s+", " ", "g"))
+
+
+SOURCE_LISTED = and_(Enquiry.reference.is_not(None), Enquiry.reference.in_(SOURCE_OPTIONS))
+SOURCE_LABEL = _squash(func.coalesce(Enquiry.reference, ""))
+SOURCE_KEY = func.lower(SOURCE_LABEL)  # "" = no source recorded
+
+
+def source_type(listed: bool, key: str | None) -> str:
+    return "Not recorded" if not key else "Listed" if listed else "Custom"
+
+
+def source_condition(source: str):
+    """The source filter: a listed value exactly, "Other" for every typed source, or one typed source in any case or spacing."""
+    if source == "Other":  # anything typed for Other, including sources saved before the dropdown existed
+        return and_(Enquiry.reference.is_not(None), func.btrim(Enquiry.reference) != "", Enquiry.reference.not_in(SOURCE_OPTIONS))
+    if source in SOURCE_OPTIONS:
+        return Enquiry.reference == source
+    return and_(Enquiry.reference.is_not(None), Enquiry.reference.not_in(SOURCE_OPTIONS), SOURCE_KEY == func.lower(_squash(literal(source))))
+
+
 def enquiry_out(db: Session, e: Enquiry, names: dict | None = None, student_codes: dict | None = None, last: dict | None = None) -> dict:
     names = names if names is not None else user_names(db, [e.handling_staff_id, e.created_by])
     student_code = (student_codes.get(e.id) if student_codes is not None
@@ -267,10 +294,8 @@ class EnquiryFilters:
             stmt = stmt.where(Enquiry.handling_staff_id == self.staff_id)
         if self.course_id:
             stmt = stmt.where(Enquiry.course_id == self.course_id)
-        if self.source == "Other":  # anything typed for Other, including sources saved before the dropdown existed
-            stmt = stmt.where(Enquiry.reference.is_not(None), func.btrim(Enquiry.reference) != "", Enquiry.reference.not_in(SOURCE_OPTIONS))
-        elif self.source:
-            stmt = stmt.where(Enquiry.reference == self.source)
+        if self.source:
+            stmt = stmt.where(source_condition(self.source))
         return stmt
 
     def applied(self) -> dict:

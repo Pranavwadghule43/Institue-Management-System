@@ -1,7 +1,7 @@
 /* Module 04: batch dashboard, the batch form and seats per hour. Every number comes from the API (backend/app/seats.py). */
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Armchair, CalendarClock, Info, Pencil, Plus, Search } from 'lucide-react';
+import { AlertTriangle, Armchair, CalendarClock, Cpu, FileText, Info, Pencil, Plus, Search } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import { Badge, Drawer, Empty, Field, LoadError, PageHeader, Pagination, Panel, Progress, Segmented, SkeletonRows, Switch, usePaged } from '../../components/ui';
 import { api, useQuery, write } from '../../api/client';
@@ -39,7 +39,9 @@ export function Batches() {
         title="Batches"
         sub="Timings and free seats. A double-hour student uses one seat in each of the two hours."
         crumbs={[['Academics'], ['Batches']]}
-        actions={(admin || manage) && <>
+        actions={<>
+          {can('reports.view') && <Link className="btn btn-ghost" to={`/reports/batch-wise${f.course ? `?course_id=${f.course}` : ''}`}><FileText /> Batch report</Link>}
+          {can('reports.view') && <Link className="btn btn-ghost" to="/reports/computer-utilization"><Cpu /> Computer utilization</Link>}
           {admin && <button className="btn btn-secondary" onClick={() => setSeatsOpen(true)}><Armchair /> Computers per hour</button>}
           {manage && <button className="btn btn-primary" onClick={() => setEdit('new')} disabled={!courses?.some((c) => c.is_active)}><Plus /> Add batch</button>}
         </>}

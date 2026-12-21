@@ -33,7 +33,7 @@ export function useEnquiryFilters() {
   return { f, query, set, clear, rangeError, view: (f.view || undefined) as EnquiryView | undefined, filtered: KEYS.some((k) => f[k]) };
 }
 
-export function EnquiryFilterBar({ filters, search, viewPicker }: { filters: ReturnType<typeof useEnquiryFilters>; search?: boolean; viewPicker?: boolean }) {
+export function EnquiryFilterBar({ filters, search, viewPicker, dateLabel = 'Enquiry from' }: { filters: ReturnType<typeof useEnquiryFilters>; search?: boolean; viewPicker?: boolean; dateLabel?: string }) {
   const { f, set, clear, rangeError, filtered } = filters;
   const { data: courses } = useQuery<Course[]>('/courses');
   const { data: staff } = useQuery<{ id: number; name: string }[]>('/directory/staff');
@@ -71,7 +71,7 @@ export function EnquiryFilterBar({ filters, search, viewPicker }: { filters: Ret
         <select className="select" aria-label="Enquiry status" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="">All statuses</option>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
         <select className="select" aria-label="Course" value={f.course_id} onChange={(e) => set({ course_id: e.target.value, batch_id: '' })}><option value="">All courses</option>{courses?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
         <select className="select" aria-label="Enquiry source" value={f.source} onChange={(e) => set({ source: e.target.value })}><option value="">All sources</option>{SOURCE_OPTIONS.map((s) => <option key={s}>{s}</option>)}</select>
-        {day('created_from', 'Enquiry from', undefined, f.created_to)}
+        {day('created_from', dateLabel, undefined, f.created_to)}
         {day('created_to', 'to', f.created_from)}
         <button className="btn btn-ghost btn-sm" aria-expanded={more} onClick={() => setMore((m) => !m)}><SlidersHorizontal /> {more ? 'Fewer filters' : 'More filters'}</button>
         {filtered && <button className="btn btn-ghost btn-sm" onClick={clear}><RotateCcw /> Clear filters</button>}

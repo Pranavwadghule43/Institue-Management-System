@@ -70,8 +70,10 @@ export interface MessageTemplate {
 }
 export interface TemplateList { items: MessageTemplate[]; placeholders: string[]; body_max: number }
 export interface EnquiryReport {
-  slug: string; name: string; note: string | null; columns: { key: string; label: string; type: 'text' | 'int' | 'pct' | 'date' | 'days' }[];
+  slug: string; name: string; note: string | null; columns: { key: string; label: string; type: 'text' | 'int' | 'pct' | 'date' | 'days' | 'datetime' }[];
   items: Record<string, string | number | null>[]; totals: Record<string, number>; total: number; filters: Record<string, string | number>;
+  /** Module 05: the period filter selects follow-up dates (follow-up history and activity) */
+  by_contact_date?: boolean;
   generated_at: string; generated_by: string;
 }
 /** Body of POST /enquiries and PATCH /enquiries/{code} (PATCH: only the changed fields). */

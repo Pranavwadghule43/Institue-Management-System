@@ -7,7 +7,7 @@ import { EnquiryPanel } from '../components/EnquiryCards';
 import { LoadError, Panel, Person, Segmented, SkeletonRows } from '../components/ui';
 import { useQuery } from '../api/client';
 import type { AuditItem, DayTotals, Followup, JobStatus, SeriesRow } from '../api/types';
-import { ago, count, dateShort, longDate, money, n, time, toDate } from '../lib/format';
+import { ago, count, dateShort, iso, longDate, money, n, time, toDate } from '../lib/format';
 import { feeReminderText, waLink } from '../lib/whatsapp';
 import StaffDashboard from './StaffDashboard';
 
@@ -78,7 +78,7 @@ function AdminDashboard() {
           <div className="ledger__cells">
             <Link to="/students" className="cell"><span>Total students</span><strong>{count(k.kpis.total_students)}</strong><small>{k.admissions_this_month} admitted this month</small></Link>
             <Link to="/students?status=Active" className="cell"><span>Active</span><strong>{count(k.kpis.active_students)}</strong><small>{k.kpis.total_students ? Math.round((k.kpis.active_students / k.kpis.total_students) * 100) : 0}% of enrolments</small></Link>
-            <Link to="/students" className="cell"><span>Admissions today</span><strong>{k.kpis.admissions_today}</strong><small>&nbsp;</small></Link>
+            <Link to={`/reports/admissions?date_from=${iso(new Date())}&date_to=${iso(new Date())}`} className="cell"><span>Admissions today</span><strong>{k.kpis.admissions_today}</strong><small>&nbsp;</small></Link>
             <Link to="/fees/reminders" className="cell"><span>Pending fees</span><strong>{money(k.kpis.pending_fees)}</strong><small className="warn">{k.overdue_students} students overdue</small></Link>
           </div>
         </div>

@@ -1,6 +1,7 @@
-"""All 25 reports from one registry: shared filters, normalized columns, pagination, totals and Excel export.
+"""All reports from one registry: shared filters, normalized columns, sorting, pagination, totals, summary and Excel export.
 
-PDF stays browser print (window.print) until a server PDF is approved, so no PDF endpoint is exposed.
+PDF and print are drawn by the browser from GET /reports/{slug}/export (all matching rows), so Marathi text is shaped
+correctly; no server PDF endpoint is exposed. Module 05 added the admission, batch, computer and course reports.
 """
 import io
 from collections import defaultdict
@@ -16,22 +17,25 @@ from openpyxl.styles import Font
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
-from ..common import PAY_LABEL, PAY_MODES, ZERO, Paging, bounds, like, local_date, money, now, paging, today, user_names
+from ..common import PAY_LABEL, PAY_MODES, ZERO, Paging, audit, bounds, like, local_date, money, now, paging, today, user_names
 from ..config import settings
 from ..db import get_db
 from ..errors import AppError, not_found
 from ..ledger import fee_cols, series
 from ..models import (
-    AuditLog, Course, Customer, Expense, ExpenseCategory, FeeReceipt, Service, ServiceBill, ServiceBillAdjustment, ServiceBillItem, ServiceJob, ServiceJobEvent,
+    AuditLog, Course, Customer, Enquiry, Expense, ExpenseCategory, FeeReceipt, Service, ServiceBill, ServiceBillAdjustment, ServiceBillItem, ServiceJob, ServiceJobEvent,
     ServiceJobItem, ServiceJobStaff, ServicePayment, Student, StudentInstallment, StudentPayment as P, TimeSlot, User,
 )
-from ..seats import Seats
+from ..seats import HOURS, Seats, describe, hours_of
 from ..security import CurrentUser, require
 from ..ratelimit import limited
-from .academics import fmt_time
+from .academics import fmt_time, slot_out
+from .enquiries import ADMITTED, SOURCE_KEY, SOURCE_LABEL, SOURCE_LISTED, source_condition, source_type
 from .jobs import OPEN
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+EXPORT_MAX_ROWS = 10_000  # the Module 01 limit for Excel; PDF and print hold 1,000 (checked by the screen)
+STUDENT_STATUSES = ("Active", "Completed", "Left")
 
 
 @dataclass
@@ -49,6 +53,11 @@ class F:
     job_status: str | None = None
     payment_mode: str | None = None
     q: str | None = None
+    source: str | None = None  # Module 05: enquiry source of the admission
+    kind: str | None = None  # single | double | custom batch
+    part: str | None = None  # Morning | Afternoon | Evening | Night
+    batch_state: str | None = None  # active | inactive | ended
+    seats_state: str | None = None  # free | full | over
 
 
 @dataclass
@@ -64,6 +73,7 @@ class Report:
     monthly: bool = False  # default range: last 12 months instead of 30 days
     perm: str | None = None  # extra permission beyond reports.view
     note: str | None = None
+    summary: Callable[[Session, F, list[dict]], list[dict]] | None = None  # cards over all matching rows, never one page
 
 
 def _range(f: F):
@@ -104,16 +114,6 @@ def course_wise(db, f):
                       .outerjoin(Student, (Student.course_id == Course.id) & Student.deleted_at.is_(None)).outerjoin(paid, paid.c.sid == Student.id)
                       .where(Course.deleted_at.is_(None)).group_by(Course.id, Course.name, Course.code).order_by(Course.name)).all()
     return [{"course": n, "code": c, "active": a, "total": t, "net_fees": nf, "collected": col, "balance": nf - col} for n, c, a, t, nf, col in rows]
-
-
-def batch_wise(db, f):
-    seats = Seats(db)  # the same numbers as the batch screen and the admission form
-    stmt = select(TimeSlot).options(joinedload(TimeSlot.course)).order_by(TimeSlot.start_time)
-    if f.course_id:
-        stmt = stmt.where(TimeSlot.course_id == f.course_id)
-    return [{"time_slot": s.name, "course": s.course.code, "timing": f"{fmt_time(s.start_time)} – {fmt_time(s.end_time)}", "days": s.days_of_week,
-             "faculty": s.faculty_name, "assigned": b["assigned_students"], "capacity": s.capacity, "seats_left": b["seats_left"]}
-            for s in db.scalars(stmt) for b in [seats.batch(s)]]
 
 
 def _payments(db, f, valid_only):
@@ -399,19 +399,282 @@ def service_profit(db, f):
             for m in reversed(series(db, f.date_from, f.date_to, "month"))]
 
 
+# ----------------------------------------------------------------- admissions & batches (Module 05)
+# Date basis: an admission belongs to its admission_date (a local calendar date). Batch, seat and computer figures are the
+# current state from app/seats.py, the same service as the Batches page and the admission form; they are never historical.
+
+KIND_LABEL = {"single": "Single hour", "double": "Double hour", "custom": "Other timing"}
+NOT_RECORDED = "Not recorded"
+
+
+def _source_filter(stmt, source: str | None):
+    """The enquiry list's source rule (decision N3 included), plus "Not recorded"."""
+    if source == NOT_RECORDED:
+        return stmt.where(SOURCE_KEY == "")
+    return stmt.where(source_condition(source)) if source else stmt
+
+
+def _admissions(f: F, *cols):
+    """Admissions confirmed in the period, not archived, with the filters every admission report shares."""
+    stmt = (select(*cols).select_from(Student).join(Enquiry, Enquiry.id == Student.enquiry_id)
+            .where(Student.deleted_at.is_(None), Student.admission_date.between(f.date_from, f.date_to)))
+    if f.course_id:
+        stmt = stmt.where(Student.course_id == f.course_id)
+    if f.time_slot_id:
+        stmt = stmt.where(Student.time_slot_id == f.time_slot_id)
+    if f.student_status:
+        stmt = stmt.where(Student.status == f.student_status)
+    if f.staff_id:
+        stmt = stmt.where(Student.created_by == f.staff_id)
+    if f.q:
+        stmt = stmt.where(or_(Student.full_name.ilike(like(f.q)), Student.student_code.ilike(like(f.q)), Student.mobile.like(like(f.q)),
+                              Enquiry.enquiry_code.ilike(like(f.q))))
+    return _source_filter(stmt, f.source)
+
+
+def admissions(db, f):
+    interested, admitted = aliased(Course), aliased(Course)
+    stmt = (_admissions(f, Student, Enquiry.enquiry_code, Enquiry.course_id, Enquiry.reference, interested.name, admitted.name, TimeSlot, User.full_name)
+            .outerjoin(interested, interested.id == Enquiry.course_id).join(admitted, admitted.id == Student.course_id)
+            .join(TimeSlot, TimeSlot.id == Student.time_slot_id).outerjoin(User, User.id == Student.created_by)
+            .options(selectinload(Student.subtypes)).order_by(Student.admission_date.desc(), Student.student_code.desc()))
+    return [{"code": s.student_code, "name": s.full_name, "admission_date": s.admission_date, "enquiry": eq,
+             "interested": wanted or "Undecided", "admitted": got, "changed": "Yes" if wanted_id != s.course_id else "No",
+             "sub_courses": ", ".join(x.name for x in s.subtypes), "batch": slot.name, "timing": f"{fmt_time(slot.start_time)} – {fmt_time(slot.end_time)}",
+             "duration": KIND_LABEL[describe(slot.start_time, slot.end_time)["kind"]], "qualification": s.education_qualification,
+             "status": s.status, "source": (ref or "").strip() or NOT_RECORDED, "confirmed_by": by or NOT_RECORDED}
+            for s, eq, wanted_id, ref, wanted, got, slot, by in db.execute(stmt)]
+
+
+def _admission_summary(db, f, rows):
+    return [{"label": "Admissions", "value": len(rows)}, {"label": "Courses", "value": len({r["admitted"] for r in rows})},
+            {"label": "Batches", "value": len({r["batch"] for r in rows})},
+            {"label": "Course changed at admission", "value": sum(r["changed"] == "Yes" for r in rows)}]
+
+
+def _count_summary(key: str, label: str):
+    def summary(db, f, rows):
+        return [{"label": label, "value": sum(r[key] for r in rows)}, {"label": "Rows", "value": len(rows)}]
+    return summary
+
+
+def admissions_by_course(db, f):
+    admitted = aliased(Course)
+    n = func.count()
+    stmt = (_admissions(f, admitted.name, n, *(func.count().filter(Student.status == s) for s in STUDENT_STATUSES),
+                        func.count().filter(Enquiry.course_id.is_distinct_from(Student.course_id)))
+            .join(admitted, admitted.id == Student.course_id).group_by(admitted.id, admitted.name).order_by(n.desc(), admitted.name))
+    return [{"course": c, "admissions": total, "active": a, "completed": done, "left": gone, "changed_in": moved}
+            for c, total, a, done, gone, moved in db.execute(stmt)]
+
+
+def admissions_by_batch(db, f):
+    seats = Seats(db)
+    n = func.count()
+    stmt = (_admissions(f, TimeSlot, Course.name, n).join(TimeSlot, TimeSlot.id == Student.time_slot_id).join(Course, Course.id == TimeSlot.course_id)
+            .group_by(TimeSlot.id, Course.id, Course.name).order_by(TimeSlot.start_time, TimeSlot.end_time, TimeSlot.name))
+    return [{"batch": s.name, "course": c, "timing": f"{fmt_time(s.start_time)} – {fmt_time(s.end_time)}",
+             "duration": KIND_LABEL[describe(s.start_time, s.end_time)["kind"]], "admissions": k, "seat_holders_now": seats.students.get(s.id, 0)}
+            for s, c, k in db.execute(stmt)]
+
+
+def admissions_by_source(db, f):
+    """Grouped as in the enquiry source report (decision N3): case and spacing ignored, listed and typed sources apart."""
+    rows = db.execute(_admissions(f, SOURCE_LISTED, SOURCE_KEY, func.mode().within_group(SOURCE_LABEL), func.count(func.distinct(SOURCE_LABEL)), func.count(),
+                                  func.count().filter(Student.status == "Active")).group_by(SOURCE_LISTED, SOURCE_KEY)).all()
+    out = [{"source": label or NOT_RECORDED, "type": source_type(listed, key), "variants": v, "admissions": k, "active": a} for listed, key, label, v, k, a in rows]
+    return sorted(out, key=lambda r: (-r["admissions"], r["source"], r["type"]))
+
+
+def admissions_by_staff(db, f):
+    n = func.count()
+    rows = db.execute(_admissions(f, User.full_name, n, func.count(func.distinct(Student.course_id))).outerjoin(User, User.id == Student.created_by)
+                      .group_by(User.id, User.full_name).order_by(n.desc(), User.full_name)).all()
+    return [{"staff": name or NOT_RECORDED, "admissions": k, "courses": c} for name, k, c in rows]
+
+
+def student_status(db, f):
+    stmt = select(Student.status, Student.deleted_at.is_not(None), func.count()).group_by(Student.status, Student.deleted_at.is_not(None))
+    if f.course_id:
+        stmt = stmt.where(Student.course_id == f.course_id)
+    if f.time_slot_id:
+        stmt = stmt.where(Student.time_slot_id == f.time_slot_id)
+    counts = defaultdict(int)
+    for status, archived, k in db.execute(stmt):
+        counts["Archived" if archived else status] += k
+    total = sum(counts.values())
+    names = {"Active": "Active (holds a seat)", "Completed": "Completed", "Left": "Left", "Archived": "Archived (deleted history)"}
+    return [{"status": names[s], "students": counts[s], "share": round(100 * counts[s] / total, 1) if total else 0.0} for s in (*STUDENT_STATUSES, "Archived")]
+
+
+def batch_wise(db, f):
+    """Every batch with its current students and free seats: slot_out() and Seats are the Batches page's own numbers."""
+    seats = Seats(db)  # the same numbers as the batch screen and the admission form
+    registered = dict(db.execute(select(Student.time_slot_id, func.count()).where(Student.deleted_at.is_(None)).group_by(Student.time_slot_id)).all())
+    stmt = (select(TimeSlot).join(TimeSlot.course).where(Course.deleted_at.is_(None)).options(joinedload(TimeSlot.course), joinedload(TimeSlot.course_subtype))
+            .order_by(TimeSlot.start_time, TimeSlot.end_time, TimeSlot.name))
+    if f.course_id:
+        stmt = stmt.where(TimeSlot.course_id == f.course_id)
+    out = []
+    for s in db.scalars(stmt):
+        b = slot_out(s, seats)
+        over = b["assigned_students"] > s.capacity or any(seats.hour(h)["over_by"] for h in b["hours"])
+        ended = b["status"] == "Completed"
+        if ((f.kind and b["kind"] != f.kind) or (f.part and b["category"] != f.part)
+                or (f.batch_state == "active" and (not s.is_active or ended)) or (f.batch_state == "inactive" and s.is_active)
+                or (f.batch_state == "ended" and not ended) or (f.seats_state == "free" and b["is_full"])
+                or (f.seats_state == "full" and not b["is_full"]) or (f.seats_state == "over" and not over)
+                or (f.q and f.q.lower() not in f"{s.name} {s.course.name} {s.faculty_name or ''}".lower())):
+            continue
+        out.append({"time_slot": s.name, "course": s.course.name, "timing": b["timing"], "start": fmt_time(s.start_time), "end": fmt_time(s.end_time),
+                    "duration": KIND_LABEL[b["kind"]], "part": b["category"], "days": s.days_of_week, "faculty": s.faculty_name,
+                    "active": "Ended" if ended else "Active" if s.is_active else "Inactive", "registered": registered.get(s.id, 0),
+                    "assigned": b["assigned_students"], "capacity": s.capacity, "seats_left": b["seats_left"],
+                    "computers": "Set" if b["capacity_configured"] else "Pending",
+                    "seat_status": "Over capacity" if over else "Full" if b["is_full"] else "Free"})
+    return out
+
+
+def _batch_summary(db, f, rows):
+    return [{"label": "Batches", "value": len(rows)}, {"label": "Full", "value": sum(r["seat_status"] != "Free" for r in rows)},
+            {"label": "Over capacity", "value": sum(r["seat_status"] == "Over capacity" for r in rows)},
+            {"label": "Computer capacity pending", "value": sum(r["computers"] == "Pending" for r in rows)}]
+
+
+def computer_utilization(db, f):
+    """The 14 hours, now. Computers are one pool for every course and day; a course filter only adds that course's share."""
+    seats = Seats(db)
+    share: dict[int, int] = defaultdict(int)
+    if f.course_id:
+        for start, end, k in db.execute(select(TimeSlot.start_time, TimeSlot.end_time, func.count()).join(Student, Student.time_slot_id == TimeSlot.id)
+                                        .where(Student.status == "Active", Student.deleted_at.is_(None), Student.course_id == f.course_id)
+                                        .group_by(TimeSlot.id, TimeSlot.start_time, TimeSlot.end_time)):
+            for h in hours_of(start, end):
+                share[h] += k
+    out = []
+    for h in HOURS:
+        x = seats.hour(h)
+        used, computers = x["used"], x["seats"]
+        if computers is None:
+            status, pct_used = "Computer capacity pending", None
+        elif x["over_by"]:
+            status, pct_used = f"Over capacity by {x['over_by']}", round(100 * used / computers, 1) if computers else None
+        elif not x["left"]:
+            status, pct_used = "Full", round(100 * used / computers, 1) if computers else None
+        else:
+            status, pct_used = "Available", round(100 * used / computers, 1)
+        out.append({"hour": x["label"], "computers": computers, "single": seats.used_by_kind.get((h, "single"), 0),
+                    "double": seats.used_by_kind.get((h, "double"), 0), "other": seats.used_by_kind.get((h, "custom"), 0), "occupied": used,
+                    "available": x["left"], "utilization": pct_used, "status": status, "course_share": share[h] if f.course_id else None})
+    return out
+
+
+def _utilization_summary(db, f, rows):
+    seats = Seats(db)
+    set_hours = [r for r in rows if r["computers"] is not None]
+    peak = max(rows, key=lambda r: r["occupied"])
+    return [{"label": "Hours with computers set", "value": f"{len(set_hours)} of {len(rows)}",
+             "hint": "Computer capacity pending" if len(set_hours) < len(rows) else "All hours set"},
+            {"label": "Full or over-capacity hours", "value": sum(r["status"] != "Available" for r in set_hours)},
+            {"label": "Students holding a seat", "value": sum(seats.students.values()), "hint": "Active students, each counted once"},
+            {"label": "Student-hours in use", "value": sum(r["occupied"] for r in rows), "hint": "A double-hour student counts in two hours; not a number of students"},
+            {"label": "Busiest hour", "value": peak["hour"] if peak["occupied"] else "—", "hint": f"{peak['occupied']} students" if peak["occupied"] else ""}]
+
+
+def course_performance(db, f):
+    """Enquiry cohort: enquiries made in the period, converted if they have a linked, not archived admission (any date up to
+    now). Admission activity: admissions dated in the period, whenever the enquiry was made. Current: active students, batches."""
+    start, end = _range(f)
+    enq = {cid: (k, conv) for cid, k, conv in db.execute(
+        select(Enquiry.course_id, func.count(), func.count().filter(ADMITTED)).where(Enquiry.deleted_at.is_(None), Enquiry.created_at >= start,
+                                                                                     Enquiry.created_at < end).group_by(Enquiry.course_id))}
+    adm = {cid: (k, moved) for cid, k, moved in db.execute(
+        select(Student.course_id, func.count(), func.count().filter(Enquiry.course_id.is_distinct_from(Student.course_id))).join(Enquiry, Enquiry.id == Student.enquiry_id)
+        .where(Student.deleted_at.is_(None), Student.admission_date.between(f.date_from, f.date_to)).group_by(Student.course_id))}
+    active = dict(db.execute(select(Student.course_id, func.count()).where(Student.status == "Active", Student.deleted_at.is_(None)).group_by(Student.course_id)).all())
+    batches = dict(db.execute(select(TimeSlot.course_id, func.count()).where(TimeSlot.is_active.is_(True), TimeSlot.end_date.is_(None) | (TimeSlot.end_date >= today()))
+                              .group_by(TimeSlot.course_id)).all())
+    courses = [(c.id, c.name) for c in db.scalars(select(Course).where(Course.deleted_at.is_(None)).order_by(Course.name))] + [(None, "Undecided")]
+    out = []
+    for cid, name in courses:
+        if f.course_id and cid != f.course_id:
+            continue
+        (k, conv), (a, moved) = enq.get(cid, (0, 0)), adm.get(cid, (0, 0))
+        if cid is None and not k:
+            continue
+        out.append({"course": name, "enquiries": k, "converted": conv, "conversion": round(100 * conv / k, 1) if k else None,
+                    "admissions": a, "changed_in": moved, "active_students": active.get(cid, 0) if cid else None, "active_batches": batches.get(cid, 0) if cid else None})
+    return out
+
+
+def _course_summary(db, f, rows):
+    k, conv = sum(r["enquiries"] for r in rows), sum(r["converted"] for r in rows)
+    return [{"label": "Enquiries in period", "value": k}, {"label": "Converted", "value": conv},
+            {"label": "Conversion %", "value": f"{round(100 * conv / k, 1)}%" if k else "Not applicable", "hint": "Converted / enquiries of the period"},
+            {"label": "Admissions in period", "value": sum(r["admissions"] for r in rows), "hint": "By admission date"}]
+
+
 # ----------------------------------------------------------------- registry
 
-T, I, M, N, D, DT = "text", "int", "money", "money_nosum", "date", "datetime"
+T, I, M, N, D, DT, PC = "text", "int", "money", "money_nosum", "date", "datetime", "pct"
+ADM_FILTERS = ("course_id", "time_slot_id", "student_status", "staff_id", "source", "q")
+CURRENT = "Current figures at the time the report is generated, not history."
 REPORTS = {r.slug: r for r in [
+    Report("admissions", "Admissions", "Admissions & batches", "Every admission in the period: enquiry course, admitted course, batch, source and who confirmed it",
+           [("code", "Student ID", T), ("name", "Name", T), ("admission_date", "Admitted", D), ("enquiry", "Enquiry ID", T), ("interested", "Interested course", T),
+            ("admitted", "Admitted course", T), ("changed", "Course changed", T), ("sub_courses", "Sub-courses", T), ("batch", "Batch", T),
+            ("timing", "Timing", T), ("duration", "Duration", T), ("qualification", "Qualification", T), ("status", "Status", T),
+            ("source", "Enquiry source", T), ("confirmed_by", "Admission confirmed by", T)], admissions, ADM_FILTERS, perm="students.view",
+           summary=_admission_summary, note="Dated by admission date. Interested course is the enquiry's, never changed; Admitted course is the student's."),
+    Report("admissions-course", "Course-wise admissions", "Admissions & batches", "Admissions in the period per admitted course, with today's status",
+           [("course", "Admitted course", T), ("admissions", "Admissions", I), ("active", "Active now", I), ("completed", "Completed now", I),
+            ("left", "Left now", I), ("changed_in", "Enquiry was for another course", I)], admissions_by_course, ADM_FILTERS, perm="students.view",
+           summary=_count_summary("admissions", "Admissions"), note="Uses the course the student was admitted to. Status columns show each student's status today."),
+    Report("admissions-batch", "Batch-wise admissions", "Admissions & batches", "Admissions in the period per batch, next to the batch's students now",
+           [("batch", "Batch", T), ("course", "Course", T), ("timing", "Timing", T), ("duration", "Duration", T), ("admissions", "Admissions in period", I),
+            ("seat_holders_now", "Active students now", I)], admissions_by_batch, ADM_FILTERS, perm="students.view",
+           summary=_count_summary("admissions", "Admissions"),
+           note="Admissions in period counts admission dates. Active students now is the current occupancy, whatever the admission date."),
+    Report("admissions-source", "Source-wise admissions", "Admissions & batches", "Admissions in the period by the enquiry's source",
+           [("source", "Enquiry source", T), ("type", "Type", T), ("variants", "Spellings grouped", I), ("admissions", "Admissions", I), ("active", "Active now", I)],
+           admissions_by_source, ADM_FILTERS, perm="students.view", summary=_count_summary("admissions", "Admissions"),
+           note="The source recorded on the enquiry. Typed sources that differ only in capital letters or spaces are counted together (decision N3), "
+                "shown as their most used spelling; listed and typed sources are never merged. Not recorded: the enquiry has none."),
+    Report("admissions-staff", "Staff-wise admissions", "Admissions & batches", "Admissions in the period by the person who confirmed them",
+           [("staff", "Admission confirmed by", T), ("admissions", "Admissions (conversion credit)", I), ("courses", "Courses", I)], admissions_by_staff,
+           ADM_FILTERS, perm="students.view", summary=_count_summary("admissions", "Admissions"),
+           note="The person who confirmed the admission, as recorded, gets the conversion credit (decision N1). Who created or followed up the enquiry "
+                "is in the staff-wise enquiry report. Not recorded: an older admission without the person."),
+    Report("student-status", "Student status", "Admissions & batches", "Students by their status now",
+           [("status", "Status", T), ("students", "Students", I), ("share", "Share", PC)], student_status, ("course_id", "time_slot_id"), dated=False,
+           perm="students.view", summary=_count_summary("students", "Students"),
+           note="IMS has the statuses Active, Completed and Left. Inactive and Dropout are not separate statuses. Paying fees never changes a status."),
+    Report("batch-wise", "Batch report", "Admissions & batches", "Every batch: timing, students, capacity and free seats now",
+           [("time_slot", "Batch", T), ("course", "Course", T), ("timing", "Timing", T), ("duration", "Duration", T), ("part", "Time of day", T),
+            ("days", "Days", T), ("faculty", "Faculty", T), ("active", "State", T), ("registered", "Registered students", I),
+            ("assigned", "Holding a seat", I), ("capacity", "Batch capacity", I), ("seats_left", "Free seats", I), ("computers", "Computer capacity", T),
+            ("seat_status", "Seats", T)], batch_wise, ("course_id", "kind", "part", "batch_state", "seats_state", "q"), dated=False, summary=_batch_summary,
+           note="Free seats are the fewest left in any hour of the batch, within its own capacity, counting every course and day. Registered: all students "
+                "of the batch who are not archived; holding a seat: the Active ones. " + CURRENT),
+    Report("computer-utilization", "Computer utilization by hour", "Admissions & batches", "The 14 hours, 8 AM to 10 PM: computers, students and free computers now",
+           [("hour", "Hour", T), ("computers", "Computers", I), ("single", "Single-hour students", I), ("double", "Double-hour students", I),
+            ("other", "Other timings", I), ("occupied", "Occupied", I), ("available", "Available", I), ("utilization", "Utilization", PC),
+            ("status", "Status", T), ("course_share", "Of which: selected course", I)], computer_utilization, ("course_id",), dated=False,
+           summary=_utilization_summary,
+           note="One pool of computers for every course and day. Choosing a course never changes the hours; it only fills the last column. "
+                "Utilization = occupied / computers. Without a number of computers the hour shows Computer capacity pending. " + CURRENT),
+    Report("course-performance", "Course performance", "Admissions & batches", "Enquiries, conversions and admissions per course",
+           [("course", "Course", T), ("enquiries", "Enquiries in period", I), ("converted", "Of these converted", I), ("conversion", "Conversion", PC),
+            ("admissions", "Admissions in period", I), ("changed_in", "Admitted from another interest", I), ("active_students", "Active students now", I),
+            ("active_batches", "Active batches now", I)], course_performance, ("course_id",), summary=_course_summary,
+           note="Enquiries are dated by enquiry date and counted under the course asked for; converted = they have a linked admission today. "
+                "Admissions are dated by admission date and counted under the admitted course. The two need not match. No fee figures."),
     Report("student-list", "Student list", "Students & fees", "All students with course, time slot and status",
            [("code", "Student ID", T), ("name", "Name", T), ("mobile", "Mobile", T), ("course", "Course", T), ("time_slot", "Batch / Time slot", T),
             ("status", "Status", T), ("admission_date", "Admitted", D)], student_list, ("course_id", "time_slot_id", "student_status", "q"), dated=False),
     Report("course-wise", "Course-wise students", "Students & fees", "Enrolment and fee totals per course",
            [("course", "Course", T), ("code", "Code", T), ("active", "Active", I), ("total", "Total", I), ("net_fees", "Net fees", M),
             ("collected", "Collected", M), ("balance", "Balance", M)], course_wise, dated=False),
-    Report("batch-wise", "Batch-wise students", "Students & fees", "Seats filled per time slot",
-           [("time_slot", "Time slot", T), ("course", "Course", T), ("timing", "Timing", T), ("days", "Days", T), ("faculty", "Faculty", T),
-            ("assigned", "Students", I), ("capacity", "Capacity", I), ("seats_left", "Seats left", I)], batch_wise, ("course_id",), dated=False),
     Report("fee-collection", "Fee collection", "Students & fees", "Valid (non-reversed) payments in the period",
            [("receipt", "Receipt", T), ("date", "Date", DT), ("student_code", "Student ID", T), ("student", "Student", T), ("mode", "Mode", T),
             ("collected_by", "Collected by", T), ("amount", "Amount", M)], fee_collection, ("payment_mode", "staff_id", "course_id")),
@@ -499,18 +762,65 @@ def _cell(v, kind):
     return v
 
 
-def _run(r: Report, db: Session, user: CurrentUser, f: F) -> tuple[list[dict], dict]:
+def _sorted(r: Report, rows: list[dict], key: str | None, direction: str) -> list[dict]:
+    """Sorts all matching rows (not one page) by one column; empty values last. Unknown keys leave the report's own order."""
+    if not key or key not in {k for k, _, _ in r.cols}:
+        return rows
+    filled = [x for x in rows if x.get(key) is not None and x.get(key) != ""]
+    empty = [x for x in rows if x.get(key) is None or x.get(key) == ""]
+    filled.sort(key=lambda x: x[key].lower() if isinstance(x[key], str) else x[key], reverse=direction == "desc")  # sort() is stable
+    return filled + empty
+
+
+def _run(r: Report, db: Session, user: CurrentUser, f: F, rq: "ReportQuery | None" = None) -> tuple[list[dict], dict]:
     if r.perm and not user.can(r.perm):
         raise AppError(403, "FORBIDDEN", "You do not have permission for this report.")
     rows = r.build(db, f)
+    if rq is not None:
+        rows = _sorted(r, rows, rq.sort, rq.dir)
     totals = {k: sum((x[k] or ZERO for x in rows), ZERO) for k, _, kind in r.cols if kind == M}  # money columns only, like the UI footer
     return rows, totals
+
+
+def _summary(r: Report, db: Session, f: F, rows: list[dict]) -> list[dict]:
+    return r.summary(db, f, rows) if r.summary else [{"label": "Records", "value": len(rows)}]
+
+
+def _applied(r: Report, f: F, rq: "ReportQuery") -> dict:
+    return ({"date_from": f.date_from, "date_to": f.date_to} if r.dated else {}) | {k: v for k, v in rq.kw.items() if v is not None and k in r.filters}
+
+
+def _filter_text(db: Session, applied: dict) -> str:
+    """The filters with names instead of database ids, for the export header."""
+    names = {"course_id": (Course, "Course"), "time_slot_id": (TimeSlot, "Batch"), "staff_id": (User, "Staff")}
+    out = []
+    for k, v in applied.items():
+        if k in ("date_from", "date_to"):
+            continue
+        if k in names:
+            model, label = names[k]
+            col = User.full_name if model is User else model.name
+            out.append(f"{label}: {db.scalar(select(col).where(model.id == v)) or v}")
+        else:
+            out.append(f"{k.replace('_', ' ').capitalize()}: {v}")
+    return ", ".join(out)
+
+
+def _too_many(rows: list[dict]) -> None:
+    if len(rows) > EXPORT_MAX_ROWS:
+        raise AppError(400, "EXPORT_TOO_LARGE", f"{len(rows)} rows match. Narrow the dates or filters to {EXPORT_MAX_ROWS} or fewer.")
+
+
+def _log_export(db: Session, user: CurrentUser, r: Report, applied: dict, n: int, kind: str) -> None:
+    audit(db, user.id, "REPORT_EXPORTED", "Report", r.slug, f"{r.name} exported ({kind}), {n} rows",
+          after={"filters": {k: str(v) for k, v in applied.items()}, "rows": n})
+    db.commit()
 
 
 def _meta(r: Report) -> dict:
     return {"slug": r.slug, "name": r.name, "group": r.group, "description": r.desc, "note": r.note,
             "columns": [{"key": k, "label": label, "type": "money" if kind in (M, N) else kind} for k, label, kind in r.cols],
-            "filters": (["date_from", "date_to"] if r.dated else []) + list(r.filters), "exports": ["xlsx"]}
+            "filters": (["date_from", "date_to"] if r.dated else []) + list(r.filters), "exports": ["xlsx", "pdf", "print"]}
 
 
 class ReportQuery:
@@ -519,11 +829,17 @@ class ReportQuery:
                  fee_status: Literal["Overdue", "Due Today", "Due Tomorrow", "On Track"] | None = None, staff_id: int | None = None,
                  service_id: int | None = None, service_category_id: int | None = None, expense_category_id: int | None = None,
                  job_status: Literal["Pending", "In Process", "On Hold"] | None = None,
-                 payment_mode: Literal["Cash", "GPay", "PhonePe", "UPI", "Card", "Bank"] | None = None, q: str | None = Query(None, max_length=100)):
+                 payment_mode: Literal["Cash", "GPay", "PhonePe", "UPI", "Card", "Bank"] | None = None, q: str | None = Query(None, max_length=100),
+                 source: str | None = Query(None, max_length=160), kind: Literal["single", "double", "custom"] | None = None,
+                 part: Literal["Morning", "Afternoon", "Evening", "Night"] | None = None, batch_state: Literal["active", "inactive", "ended"] | None = None,
+                 seats_state: Literal["free", "full", "over"] | None = None, sort: str | None = Query(None, max_length=40),
+                 dir: Literal["asc", "desc"] = "asc"):
         self.date_from, self.date_to = date_from, date_to
+        self.sort, self.dir = sort, dir
         self.kw = dict(course_id=course_id, time_slot_id=time_slot_id, student_status=student_status, fee_status=fee_status, staff_id=staff_id,
                        service_id=service_id, service_category_id=service_category_id, expense_category_id=expense_category_id,
-                       job_status=job_status, payment_mode=payment_mode, q=q)
+                       job_status=job_status, payment_mode=payment_mode, q=(q or "").strip() or None, source=(source or "").strip() or None,
+                       kind=kind, part=part, batch_state=batch_state, seats_state=seats_state)
 
 
 def _report(slug: str) -> Report:
@@ -543,32 +859,50 @@ def run_report(slug: str, rq: ReportQuery = Depends(), p: Paging = Depends(pagin
                user: CurrentUser = Depends(require("reports.view"))):
     r = _report(slug)
     f = _filters(r, rq.date_from, rq.date_to, **rq.kw)
-    rows, totals = _run(r, db, user, f)
+    rows, totals = _run(r, db, user, f, rq)
     # ponytail: rows are built in full then sliced; report volumes for one institute are small. Move to SQL paging if a report grows past ~50k rows.
     page = rows[(p.page - 1) * p.page_size: p.page * p.page_size]
     kinds = {k: kind for k, _, kind in r.cols}
     return _meta(r) | {
-        "applied_filters": {"date_from": f.date_from, "date_to": f.date_to} | {k: v for k, v in rq.kw.items() if v is not None and k in r.filters},
+        "applied_filters": _applied(r, f, rq), "sort": rq.sort, "dir": rq.dir, "summary": _summary(r, db, f, rows),
         "items": [{k: _cell(v, kinds.get(k, T)) for k, v in row.items()} for row in page],
         "totals": {k: money(v) for k, v in totals.items()},
         "page": p.page, "page_size": p.page_size, "total": len(rows), "pages": -(-len(rows) // p.page_size), "generated_at": now()}
+
+
+@router.get("/{slug}/export", dependencies=[Depends(limited("export"))])
+def export_rows(slug: str, rq: ReportQuery = Depends(), db: Session = Depends(get_db), user: CurrentUser = Depends(require("reports.view"))):
+    """Every matching row, in the screen's order, for the PDF and print the browser draws (Marathi-safe)."""
+    r = _report(slug)
+    f = _filters(r, rq.date_from, rq.date_to, **rq.kw)
+    rows, totals = _run(r, db, user, f, rq)
+    _too_many(rows)
+    kinds = {k: kind for k, _, kind in r.cols}
+    applied = _applied(r, f, rq)
+    out = _meta(r) | {"applied_filters": applied, "filter_text": _filter_text(db, applied), "summary": _summary(r, db, f, rows),
+                      "items": [{k: _cell(v, kinds.get(k, T)) for k, v in row.items()} for row in rows],
+                      "totals": {k: money(v) for k, v in totals.items()}, "total": len(rows), "generated_at": now(), "generated_by": user.full_name}
+    _log_export(db, user, r, applied, len(rows), "PDF/print")
+    return out
 
 
 @router.get("/{slug}/export.xlsx", dependencies=[Depends(limited("export"))])
 def export_xlsx(slug: str, rq: ReportQuery = Depends(), db: Session = Depends(get_db), user: CurrentUser = Depends(require("reports.view"))):
     r = _report(slug)
     f = _filters(r, rq.date_from, rq.date_to, **rq.kw)
-    rows, totals = _run(r, db, user, f)
+    rows, totals = _run(r, db, user, f, rq)
+    _too_many(rows)
     wb = Workbook()
     ws = wb.active
     ws.title = r.name[:31]
     ws.append([r.name])
     ws["A1"].font = Font(bold=True, size=14)
-    applied = {k: v for k, v in rq.kw.items() if v is not None and k in r.filters}
+    applied = _applied(r, f, rq)
     ws.append(["Period", f"{f.date_from.isoformat()} to {f.date_to.isoformat()}"] if r.dated else ["Period", "Current state"])
-    if applied:
-        ws.append(["Filters", ", ".join(f"{k}={v}" for k, v in applied.items())])
+    if text := _filter_text(db, applied):
+        ws.append(["Filters", text])
     ws.append(["Generated", datetime.now(settings.tz).strftime("%Y-%m-%d %H:%M") + f" by {user.full_name}"])
+    ws.append(["Records", len(rows)])
     if r.note:
         ws.append(["Note", r.note])
     ws.append([])
@@ -590,6 +924,8 @@ def export_xlsx(slug: str, rq: ReportQuery = Depends(), db: Session = Depends(ge
                 c.number_format = "yyyy-mm-dd hh:mm"
             elif kind == D:
                 c.number_format = "yyyy-mm-dd"
+            elif kind == PC and c.value is not None:
+                c.number_format = '0.0"%"'
     if totals:
         ws.append([("Total" if i == 0 else float(totals[k]) if k in totals else None) for i, (k, _, _) in enumerate(r.cols)])
         for c, (_, _, kind) in zip(ws[ws.max_row], r.cols):
@@ -600,6 +936,9 @@ def export_xlsx(slug: str, rq: ReportQuery = Depends(), db: Session = Depends(ge
         for c in row:
             if c.data_type == "f":
                 c.data_type = "s"
+            if isinstance(c.value, str) and c.value[:1] in ("=", "+", "-", "@"):
+                c.quotePrefix = True  # Module 05: as the enquiry exports do, so Excel never evaluates it either
+    _log_export(db, user, r, applied, len(rows), "Excel")
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

@@ -397,14 +397,19 @@ def report(api, slug, **params):
 
 def test_grouped_reports_add_up_to_the_dashboard(admin, course, board):
     c = cards(admin)
-    for slug in ("course", "monthly", "staff", "source"):
+    for slug in ("course", "monthly", "source"):
         t = report(admin, slug)["totals"]
         assert (t["enquiries"], t["confirmed"], t["pending"], t["not_interested"]) == (c["total"], c["confirmed"], c["pending_admission"], c["not_interested"]), slug
         assert t["conversion"] == round(100 * c["confirmed"] / c["total"], 1)
+    # Module 05, decision N1: the staff report credits each admission to the person who confirmed it and gives no per-person %
+    t = report(admin, "staff")["totals"]
+    assert (t["enquiries"], t["admissions_confirmed"], t["pending"], t["not_interested"]) == (c["total"], c["confirmed"], c["pending_admission"], c["not_interested"])
+    assert "conversion" not in t
     assert report(admin, "status")["totals"]["enquiries"] == c["total"]
     rows = {r["course"]: r for r in report(admin, "course")["items"]}
     assert rows["Undecided"]["enquiries"] == 1 and rows[course["name"]]["conversion"] == round(100 / 6, 1)
-    assert {r["source"]: r["enquiries"] for r in report(admin, "source")["items"]} == {"Friends": 6, "Other": 1}
+    # Module 05: a typed source is its own row (it was merged into "Other"); decision N3 only joins case and spacing variants
+    assert {(r["source"], r["type"]): r["enquiries"] for r in report(admin, "source")["items"]} == {("Friends", "Listed"): 6, ("Newspaper advert", "Custom"): 1}
     b = report(admin, "batch")
     assert b["items"] == [{"batch": "DCA Morning A", "course": course["name"], "confirmed": 1}]
     for slug, view in (("follow-ups-today", "follow_up_today"), ("follow-ups-overdue", "follow_up_overdue")):

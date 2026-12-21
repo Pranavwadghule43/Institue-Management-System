@@ -82,11 +82,14 @@ class Seats:
         count = count.group_by(Student.time_slot_id).subquery()  # counted before the join: one student, one seat per hour
         self.students: dict[int, int] = {}
         self.used: dict[int, int] = {}  # students of all courses in each hour
+        self.used_by_kind: dict[tuple[int, str], int] = {}  # the same, split by single / double / custom batch (Module 05 report)
         for slot, start, end, n in db.execute(
                 select(TimeSlot.id, TimeSlot.start_time, TimeSlot.end_time, count.c.n).join(count, count.c.slot == TimeSlot.id)):
             self.students[slot] = n
+            kind = describe(start, end)["kind"]
             for h in hours_of(start, end):
                 self.used[h] = self.used.get(h, 0) + n
+                self.used_by_kind[(h, kind)] = self.used_by_kind.get((h, kind), 0) + n
         self.limits: dict[int, int] = dict(db.execute(
             select(SeatLimit.hour, SeatLimit.seats).where(SeatLimit.course_id.is_(None), SeatLimit.seats.is_not(None))).all())
 
