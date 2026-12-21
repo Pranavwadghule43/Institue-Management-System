@@ -7,7 +7,7 @@ export function eligibleTimeSlots(slots: TimeSlot[] | undefined, courseId: numbe
 
 export function validInstituteSlot(start: string, end: string): boolean {
   const time = /^([01]\d|2[0-3]):[0-5]\d$/;
-  return time.test(start) && time.test(end) && start >= '08:00' && end <= '21:00' && end > start;
+  return time.test(start) && time.test(end) && start >= '08:00' && end <= '22:00' && end > start;
 }
 
 export function formatInstituteSlot(start: string, end: string): string {

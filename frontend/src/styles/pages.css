@@ -2632,3 +2632,58 @@ img.student-photo {
   object-fit: cover;
   background: var(--surface-3);
 }
+
+/* Module 04: batches and seats by hour */
+.batch-scope {
+  padding: 0 0 14px;
+  border: 0;
+}
+.batch-scope .select {
+  min-width: 220px;
+  max-width: 100%;
+}
+.hour-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+.hour-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.hour-tile > span {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.hour-tile strong {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.hour-tile small {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.hour-tile.is-full {
+  background: var(--danger-50);
+  border-color: var(--danger-500);
+}
+.hour-tile.is-full strong {
+  color: var(--danger-700);
+}
+.seat-rows {
+  display: grid;
+  gap: 8px;
+}
+.seat-rows label {
+  display: grid;
+  grid-template-columns: 1fr auto 110px;
+  gap: 12px;
+  align-items: center;
+}
+.batch-hours {
+  margin-bottom: 18px;
+}

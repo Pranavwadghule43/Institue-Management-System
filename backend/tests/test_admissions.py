@@ -82,13 +82,15 @@ def test_admission_rules(admin, course, enquiry):
     assert res["fees"]["fee_state"] == "Fully Paid" and res["receipt"]["next_payment_date"] == "NIL"
 
 
-def test_capacity_is_a_warning_not_a_block(admin, course):
-    warnings = []
+def test_a_full_batch_is_refused(admin, course):
+    """Until Module 04 this was a warning only."""
+    ok(admin.patch(f"/time-slots/{course['slot']['id']}", json={"capacity": 2}))
+    results = []
     for i in range(3):
         e = ok(admin.post("/enquiries", json={"student_name": f"Student {'ABC'[i]}",  # Module 01: names are letters only
                                                "mobile": f"98765432{i}0", "course_id": course["id"]}), 201)
-        warnings.append(ok(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, full_name=f"Student {'ABC'[i]}", mobile=f"98765000{i:02d}")), 201)["capacity_warning"])
-    assert warnings == [False, False, True]  # capacity 2
+        results.append(admin.post(f"/enquiries/{e['code']}/convert", json=admission_body(course, full_name=f"Student {'ABC'[i]}", mobile=f"98765000{i:02d}")))
+    assert [r.status_code for r in results] == [201, 201, 409] and results[2].json()["error"]["code"] == "BATCH_FULL"
 
 
 def test_student_edit_status_archive_and_change_slot(admin, course, student, make_staff):
@@ -130,7 +132,7 @@ def test_courses_subtypes_slots(admin, course, student):
     assert admin.post(f"/courses/{course['id']}/subtypes", json={"name": "WEEKEND"}).status_code == 409
     ok(admin.post(f"/course-subtypes/{st['id']}/deactivate"))
     assert ok(admin.get(f"/courses/{course['id']}/subtypes", params={"active": True})) == []
-    r = admin.post("/time-slots", json={"course_id": course["id"], "name": "Late", "start_time": "20:00", "end_time": "21:30", "capacity": 5})
+    r = admin.post("/time-slots", json={"course_id": course["id"], "name": "Late", "start_time": "21:00", "end_time": "22:30", "capacity": 5})
     assert r.status_code == 422
     assert admin.post("/time-slots", json={"course_id": course["id"], "name": "Early", "start_time": "07:59", "end_time": "09:00", "capacity": 5}).status_code == 422
     assert admin.delete(f"/courses/{course['id']}").status_code == 409  # has students: deactivate instead

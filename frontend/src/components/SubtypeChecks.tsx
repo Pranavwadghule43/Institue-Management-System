@@ -2,7 +2,7 @@
 import { useQuery } from '../api/client';
 import type { Subtype, SubtypeRef } from '../api/types';
 
-export function SubtypeChecks({ courseId, value, onChange, error, label = 'Course sub-types', options }: {
+export function SubtypeChecks({ courseId, value, onChange, error, label = 'Sub-courses', options }: {
   courseId: string | number | null | undefined; value: number[]; onChange: (ids: number[]) => void; error?: string; label?: string;
   options?: { data?: SubtypeRef[]; error?: Error; reload: () => void };
 }) {
@@ -13,9 +13,9 @@ export function SubtypeChecks({ courseId, value, onChange, error, label = 'Cours
   return (
     <fieldset className={`field span-2 subtype-checks ${error ? 'has-error' : ''}`} style={{ gridColumn: '1 / -1' }}>
       <legend className="field__label">{label} <span className="muted" style={{ fontWeight: 400 }}>— tick all that apply</span></legend>
-      {loadError ? <button type="button" className="btn btn-ghost btn-sm" onClick={reload}>Could not load sub-types. Retry</button>
+      {loadError ? <button type="button" className="btn btn-ghost btn-sm" onClick={reload}>Could not load sub-courses. Retry</button>
         : subtypes === undefined ? <span className="muted" style={{ fontSize: 13 }}>Loading…</span>
-        : subtypes.length === 0 ? <span className="muted" style={{ fontSize: 13 }}>This course has no sub-types.</span>
+        : subtypes.length === 0 ? <span className="muted" style={{ fontSize: 13 }}>This course has no sub-courses.</span>
           : (
             <div className="subtype-checks__list">
               {subtypes.map((s) => (

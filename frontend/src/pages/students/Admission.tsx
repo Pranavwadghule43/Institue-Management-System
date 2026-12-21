@@ -10,6 +10,8 @@ import { PayModePicker } from '../../components/PayModePicker';
 import { MAX_INSTALLMENTS, PlanEditor, evenPlan, planError, rebalance, type PlanRow } from '../../components/PlanEditor';
 import { SubtypeChecks, activeOnly } from '../../components/SubtypeChecks';
 import { eligibleTimeSlots } from '../../lib/schedule';
+import { months, pickBatch, seatsText } from '../../lib/batches';
+import { BatchOptions } from '../../components/BatchOptions';
 import { admissionPrice, MAX_ADMISSION_FEE_PAISE } from '../../lib/admissionPricing';
 import { PhotoPicker, type PickedPhoto } from '../../components/StudentPhoto';
 import { EDUCATION_OPTIONS, OTHER, TITLES, type Gender, type Title } from '../../lib/enquiry';
@@ -50,8 +52,9 @@ export default function Admission() {
   const selectedSubtypeIds = activeOnly(f.subtypeIds, subtypes);
   const selectedSubtypes = subtypes?.filter((s) => selectedSubtypeIds.includes(s.id)) ?? [];
   const eligible = eligibleTimeSlots(slots, Number(f.courseId), selectedSubtypeIds);
-  // the only batch that fits is filled in; otherwise it has to be chosen
-  const batch = eligible?.find((s) => String(s.id) === f.batchId) ?? (eligible?.length === 1 ? eligible[0] : null);
+  // the only batch that fits is filled in; otherwise it has to be chosen. A full batch can't be used (Module 04).
+  const batch = pickBatch(eligible, f.batchId);
+  const chosenIsFull = !batch && !!eligible?.find((s) => String(s.id) === f.batchId || eligible.length === 1)?.is_full;
   const notice = courseNotice(enquiry?.course, f.courseId, courses?.map((c) => c.id));
   const changeSubtypes = (ids: number[]) => setF((current) => ({
     ...current,
@@ -104,16 +107,16 @@ export default function Admission() {
     const e = studentErrors(f, todayIso);
     if (!f.courseId) e.courseId = 'Select a course';
     else if (courses && !course) e.courseId = 'This course is not active any more. Select another course.';
-    if (!batch) e.batchId = 'Select a compatible batch';
+    if (!batch) e.batchId = chosenIsFull ? 'This batch is full. Select another batch.' : 'Select a compatible batch';
     if (f.courseId && coursesError && !course) e.courseId = 'Could not load courses. Retry and select a course.';
-    if (f.subtypeIds.length && !subtypes) e.subtypes = 'Wait for the course subtypes to load';
-    if (feePaise > MAX_ADMISSION_FEE_PAISE) e.subtypes = 'The combined subtype fees exceed the maximum admission fee';
+    if (f.subtypeIds.length && !subtypes) e.subtypes = 'Wait for the sub-courses to load';
+    if (feePaise > MAX_ADMISSION_FEE_PAISE) e.subtypes = 'The combined sub-course fees exceed the maximum admission fee';
     if (planErr) e.plan = planErr;
     if (discount > fee) e.discount = 'Discount can’t exceed the admission fee';
     if (initial > net) e.initial = `Can’t exceed net fee of ${money(net)}`;
     if (initial > 0 && f.mode === 'Bank' && !f.reference.trim()) e.reference = 'UTR / reference is required for bank transfers';
     return e;
-  }, [f, batch, course, courses, subtypes, coursesError, discount, fee, feePaise, initial, net, planErr, todayIso]);
+  }, [f, batch, chosenIsFull, course, courses, subtypes, coursesError, discount, fee, feePaise, initial, net, planErr, todayIso]);
   const err = (k: string, server?: string) => (submitted ? errors[k] : undefined) ?? (server ? serverErrors[server] : undefined);
 
 
@@ -156,6 +159,7 @@ export default function Admission() {
         return;
       }
       if (error instanceof ApiError && error.code === 'ENQUIRY_ALREADY_CONVERTED') refresh(); // shows the link to the student
+      if (error instanceof ApiError && error.code === 'BATCH_FULL') refresh(); // someone took the last seat: load the free seats again
       setServerErrors((error as { fields?: Record<string, string> }).fields ?? {});
       toast('error', errText(error));
     } finally {
@@ -274,10 +278,10 @@ export default function Admission() {
                 </Field>
                 <Field label="Course for this admission" className="span-2" required error={err('courseId', 'course_id')} htmlFor="course"
                   hint={coursesError ? <button type="button" className="btn btn-ghost btn-sm" onClick={reloadCourses}>Could not load courses. Retry</button>
-                    : course ? `${course.duration_months ?? '—'} months · Parent fee ${money(course.fee)}${course.description ? ` · ${course.description}` : ''}` : undefined}>
+                    : course ? `${months(course.duration_months)} · Parent fee ${money(course.fee)}${course.description ? ` · ${course.description}` : ''}` : undefined}>
                   <select id="course" className="select" value={course ? f.courseId : ''} onChange={(e) => setF((x) => ({ ...x, courseId: e.target.value, subtypeIds: [], batchId: '' }))}>
                     <option value="">Select course…</option>
-                    {courses?.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+                    {courses?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </Field>
                 {notice === 'inactive' && (
@@ -286,27 +290,27 @@ export default function Admission() {
                 {notice === 'changed' && (
                   <div className="callout info span-2">
                     <Info />
-                    <span>The enquiry was for <strong>{enquiry!.course!.name}</strong>. This admission will be for <strong>{course?.name}</strong>: fee, sub-types and batches are now those of this course. The change is kept in the history.</span>
+                    <span>The enquiry was for <strong>{enquiry!.course!.name}</strong>. This admission will be for <strong>{course?.name}</strong>: fee, sub-courses and batches are now those of this course. The change is kept in the history.</span>
                   </div>
                 )}
                 <SubtypeChecks courseId={f.courseId} value={f.subtypeIds} onChange={changeSubtypes}
                   options={{ data: subtypes, error: coursesError, reload: reloadCourses }}
                   error={err('subtypes') ?? serverErrors.course_subtype_ids ?? serverErrors.course_subtype_id} />
-                <Field label="Batch" required error={err('batchId', 'time_slot_id')} htmlFor="batch"
-                  hint={slotError ? <button type="button" className="btn btn-ghost btn-sm" onClick={reloadSlots}>Could not load time slots. Retry</button>
-                    : batch ? `${batch.timing} · ${batch.days}${batch.faculty ? ` · ${batch.faculty}` : ''}`
-                      : !f.courseId ? 'Choose a course first' : slotsLoading ? 'Loading time slots…'
-                        : eligible?.length === 0 ? 'No active time slots match these subtype selections.' : undefined}>
-                  <select id="batch" className="select" value={batch?.id ?? ''} disabled={!f.courseId || !eligible?.length || !!slotError} onChange={(e) => set('batchId', e.target.value)}>
+                <Field label="Batch" className="span-2" required error={err('batchId', 'time_slot_id') ?? (chosenIsFull ? 'This batch is full. Select another batch.' : undefined)} htmlFor="batch"
+                  hint={slotError ? <button type="button" className="btn btn-ghost btn-sm" onClick={reloadSlots}>Could not load batches. Retry</button>
+                    : batch ? `${seatsText(batch)} · ${batch.timing} · ${batch.days}${batch.faculty ? ` · ${batch.faculty}` : ''}`
+                      : !f.courseId ? 'Choose a course first' : slotsLoading ? 'Loading batches…'
+                        : eligible?.length === 0 ? 'No active batch fits this choice.' : undefined}>
+                  <select id="batch" className="select" value={batch?.id ?? ''} disabled={!f.courseId || !eligible?.length || !!slotError} onChange={(e) => { set('batchId', e.target.value); setServerErrors(({ time_slot_id: _, ...rest }) => rest); }}>
                     <option value="">Select batch…</option>
-                    {eligible?.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.course_subtype?.name ?? 'Course-wide'} · {b.timing} · {b.seats_left} seats left</option>)}
+                    <BatchOptions slots={eligible} />
                   </select>
                 </Field>
                 {batch && seats <= 3 && (
                   <div className="callout warning span-2">
                     <AlertTriangle />
                     <span>
-                      <strong>{seats <= 0 ? 'Batch is full.' : `Only ${seats} seat${seats === 1 ? '' : 's'} left.`}</strong> You can still admit — the batch will exceed its capacity of {batch.capacity}.
+                      <strong>Only {seats} seat{seats === 1 ? '' : 's'} left.</strong> The seat is taken when you confirm the admission.
                     </span>
                   </div>
                 )}
@@ -322,7 +326,7 @@ export default function Admission() {
                 </div>
               </div>
               <div className="form-grid cols-3">
-                <Field label="Course fee" htmlFor="cf" hint={usesSubtypeFees ? 'Sum of the configured fees for the selected subtypes' : 'Parent-course fee'}>
+                <Field label="Course fee" htmlFor="cf" hint={usesSubtypeFees ? 'Sum of the configured fees for the selected sub-courses' : 'Parent-course fee'}>
                   <div className="input-group">
                     <span className="input-prefix">₹</span>
                     <input id="cf" className="input num" readOnly value={course ? fee.toLocaleString('en-IN') : '—'} />
@@ -393,7 +397,7 @@ export default function Admission() {
                 {photo ? <img className="avatar student-photo" src={photo.url} alt="" /> : f.name.trim() ? <Avatar name={f.name} /> : <span className="avatar" style={{ background: 'var(--surface-3)' }} />}
                 <div className="person__meta">
                   <strong>{[f.title, f.name.trim()].filter(Boolean).join(' ') || 'New student'}</strong>
-                  <span>{course ? `${course.code} · ${batch?.name ?? 'Batch not selected'}` : 'Course not selected'}</span>
+                  <span>{course ? `${course.name} · ${batch?.name ?? 'Batch not selected'}` : 'Course not selected'}</span>
                 </div>
               </div>
               <div className="summary-box">
@@ -404,7 +408,7 @@ export default function Admission() {
                   <span>{subtype.name}</span>
                   <strong className="num">{subtype.fee == null ? 'Fee not set' : money(subtype.fee)}</strong>
                 </div>)}
-                <div className="kv"><span>{usesSubtypeFees ? 'Subtype fee total' : 'Parent-course fee'}</span><strong className="num">{money(fee)}</strong></div>
+                <div className="kv"><span>{usesSubtypeFees ? 'Sub-course fee total' : 'Parent-course fee'}</span><strong className="num">{money(fee)}</strong></div>
                 <div className="kv"><span>Discount</span><strong className="num">− {money(discount)}</strong></div>
                 <div className="kv"><span>Final payable</span><strong className="num">{money(net)}</strong></div>
                 <div className="kv">
@@ -460,7 +464,7 @@ export default function Admission() {
               <div className="modal__icon success"><CheckCircle2 /></div>
               <div>
                 <h2>Admission confirmed</h2>
-                <p><strong>{done.student.full_name}</strong> is enrolled in {done.student.course.code} · {done.student.time_slot.name}.</p>
+                <p><strong>{done.student.full_name}</strong> is enrolled in {done.student.course.name} · {done.student.time_slot.name}.</p>
               </div>
             </div>
             <div className="modal__body">

@@ -66,7 +66,7 @@ export default function StudentList() {
           </div>
           <select className="select" value={course} onChange={(e) => { setCourse(e.target.value); setBatch(''); }} aria-label="Course">
             <option value="">All courses</option>
-            {courses?.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+            {courses?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <select className="select" value={batch} onChange={(e) => setBatch(e.target.value)} aria-label="Batch">
             <option value="">All batches</option>

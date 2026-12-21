@@ -25,6 +25,7 @@ from ..models import (
     AuditLog, Course, Customer, Expense, ExpenseCategory, FeeReceipt, Service, ServiceBill, ServiceBillAdjustment, ServiceBillItem, ServiceJob, ServiceJobEvent,
     ServiceJobItem, ServiceJobStaff, ServicePayment, Student, StudentInstallment, StudentPayment as P, TimeSlot, User,
 )
+from ..seats import Seats
 from ..security import CurrentUser, require
 from ..ratelimit import limited
 from .academics import fmt_time
@@ -106,13 +107,13 @@ def course_wise(db, f):
 
 
 def batch_wise(db, f):
-    counts = dict(db.execute(select(Student.time_slot_id, func.count()).where(Student.status == "Active", Student.deleted_at.is_(None)).group_by(Student.time_slot_id)).all())
+    seats = Seats(db)  # the same numbers as the batch screen and the admission form
     stmt = select(TimeSlot).options(joinedload(TimeSlot.course)).order_by(TimeSlot.start_time)
     if f.course_id:
         stmt = stmt.where(TimeSlot.course_id == f.course_id)
     return [{"time_slot": s.name, "course": s.course.code, "timing": f"{fmt_time(s.start_time)} – {fmt_time(s.end_time)}", "days": s.days_of_week,
-             "faculty": s.faculty_name, "assigned": counts.get(s.id, 0), "capacity": s.capacity, "seats_left": s.capacity - counts.get(s.id, 0)}
-            for s in db.scalars(stmt)]
+             "faculty": s.faculty_name, "assigned": b["assigned_students"], "capacity": s.capacity, "seats_left": b["seats_left"]}
+            for s in db.scalars(stmt) for b in [seats.batch(s)]]
 
 
 def _payments(db, f, valid_only):

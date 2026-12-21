@@ -26,7 +26,22 @@ export interface TimeSlot {
   id: number; course_id: number; name: string; start_time: string; end_time: string; timing: string; days: string; faculty: string | null;
   course_subtype_id: number | null; course_subtype: Ref | null;
   capacity: number; start_date: string | null; end_date: string | null; is_active: boolean; status: 'Running' | 'Upcoming' | 'Completed';
-  assigned_students?: number; seats_left?: number; course?: { id: number; code: string; name: string };
+  kind: 'single' | 'double' | 'custom'; category: DayPart; template: string | null; hours: number[];
+  /** Module 04: seats_left is the fewest free in any hour of the batch, within its own capacity. */
+  assigned_students?: number; seats_left?: number; is_full?: boolean; limited_by_hour?: string | null; full_reason?: string | null;
+  /** false: the computers of one of its hours are not set yet, so seats_left counts the batch capacity only. */
+  capacity_configured?: boolean;
+  course?: { id: number; code: string; name: string; is_active?: boolean };
+}
+export type DayPart = 'Morning' | 'Afternoon' | 'Evening' | 'Night';
+export interface BatchTemplate { name: string; kind: 'single' | 'double'; category: DayPart; start_time: string; end_time: string; timing: string }
+export interface AcademicOptions { course_names: string[]; batch_templates: BatchTemplate[] }
+export interface HourSeats { hour: number; label: string; category: DayPart; seats: number | null; configured: boolean; used: number; left: number | null; over_by: number }
+export interface SeatOverview {
+  /** hours always count every course (one pool of computers); course_id only narrows batches and students */
+  course_id: number | null; hours: HourSeats[]; configured: { hours_set: number; all_hours: boolean }; students: number;
+  totals: { hours_set: number; seats: number; used: number; left: number };
+  batches: { active: number; full: number; single: number; double: number; custom: number };
 }
 
 export interface Enquiry {

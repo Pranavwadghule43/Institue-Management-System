@@ -237,11 +237,28 @@ class CourseSubtype(Base):
     created_at: Mapped[datetime] = created()
 
 
+class SeatLimit(Base):
+    """Module 04: the institute's computers in one hour of the day, shared by all courses and days (course_id NULL).
+    Rows with a course_id are not used (per-course pools were not approved, 21 Dec 2026); the column stays. See app/seats.py."""
+    __tablename__ = "seat_limits"
+    __table_args__ = (
+        UniqueConstraint("course_id", "hour", name="seat_limits_course_id_hour_key", postgresql_nulls_not_distinct=True),
+        CheckConstraint("hour BETWEEN 8 AND 21", name="seat_limits_hour_check"),
+        CheckConstraint("seats BETWEEN 0 AND 1000", name="seat_limits_seats_check"),
+    )
+    id: Mapped[int] = pk()
+    course_id: Mapped[int | None] = fk("courses.id")
+    hour: Mapped[int] = mapped_column(SmallInteger)  # 8 = 8-9 AM ... 21 = 9-10 PM
+    seats: Mapped[int | None] = mapped_column(Integer)  # NULL = not set: only batch capacities count (cleared, never deleted)
+    updated_by: Mapped[int | None] = fk("users.id")
+    updated_at: Mapped[datetime] = updated()
+
+
 class TimeSlot(Base):
     __tablename__ = "time_slots"
     __table_args__ = (
         CheckConstraint("capacity > 0", name="time_slots_capacity_check"),
-        CheckConstraint("start_time >= '08:00:00' AND end_time <= '21:00:00' AND end_time > start_time", name="time_slots_check"),
+        CheckConstraint("start_time >= '08:00:00' AND end_time <= '22:00:00' AND end_time > start_time", name="time_slots_check"),  # 10 PM since Module 04
         ForeignKeyConstraint(["course_id", "course_subtype_id"], ["course_subtypes.course_id", "course_subtypes.id"],
                              name="time_slots_course_subtype_fk"),
     )

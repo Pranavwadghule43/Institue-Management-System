@@ -28,6 +28,7 @@ from ..models import (
     StudentTimeSlotHistory, TimeSlot,
 )
 from ..ratelimit import limited
+from ..seats import take_seat
 from ..security import CurrentUser, require
 from .academics import fmt_time, get_course, slot_status
 from .fees import payment_out, receipt_out, record_payment
@@ -164,12 +165,6 @@ def admission_fee(course: Course, chosen: list[CourseSubtype]) -> Decimal:
     return sum(priced.values(), ZERO) if priced else course.fee
 
 
-def capacity_warning(db: Session, slot: TimeSlot) -> bool:
-    # Capacity is advisory (UI allows over-capacity admission); never a hard block.
-    n = db.scalar(select(func.count()).where(Student.time_slot_id == slot.id, Student.status == "Active", Student.deleted_at.is_(None)))
-    return n > slot.capacity
-
-
 def duplicate_admissions(db: Session, mobile: str, course_id: int) -> list[dict]:
     """QA-08: existing admissions with the same (normalized) mobile in the same course. A transaction-scoped advisory lock on
     (mobile, course) makes two admissions from different enquiries see each other, so concurrent requests behave like
@@ -255,6 +250,8 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     if duplicates and not user.is_admin:
         raise AppError(403, "DUPLICATE_OVERRIDE_ADMIN_ONLY", "Only the Admin can confirm an admission that matches an existing one.")
 
+    take_seat(db, slot)  # Module 04: a full batch is refused; the seats of its hours stay locked until this admission is saved
+
     sent = body.model_fields_set  # not sent by an older client: keep what the enquiry already holds
     title = body.title if "title" in sent else e.title if GENDER_BY_TITLE.get(e.title) == body.gender else None
     parent_mobile = body.parent_mobile if "parent_mobile" in sent else e.parent_mobile
@@ -289,7 +286,6 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
               after={"matches": [m["code"] for m in duplicates], "enquiry": e.enquiry_code}, reason=body.duplicate_override_reason)
     audit(db, user.id, "STUDENT_CREATED", "Student", s.student_code, f"Admission confirmed - {s.full_name} ({course.code})",
           after={"net_fee": money(net), "paid_now": money(body.paid_now), "installments": len(plan) - 1})
-    warn = capacity_warning(db, slot)
     payment = receipt = None
     if body.paid_now > 0:
         payment, receipt, fees = record_payment(db, s, body.paid_now, body.payment_mode, body.payment_reference, "Admission payment", user,
@@ -301,7 +297,7 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
             s.photo_file_id = file_id
             audit(db, user.id, "STUDENT_PHOTO_ADDED", "Student", s.student_code, f"Photo added for {s.full_name}")
         db.commit()
-    return {"student": student_out(s), "fees": fees, "capacity_warning": warn,
+    return {"student": student_out(s), "fees": fees, "capacity_warning": False,  # always false since Module 04, kept for older clients
             "payment": payment_out(payment, receipt.receipt_code, s, {user.id: user.full_name}) if payment else None,
             "receipt": receipt_out(receipt, payment, s) if receipt else None, "replayed": False}
 
@@ -566,17 +562,19 @@ def change_time_slot(code: str, body: SlotChangeIn, db: Session = Depends(get_db
     if body.time_slot_id == s.time_slot_id:
         raise bad("SAME_TIME_SLOT", "The student is already in this time slot.", "time_slot_id")
     subtype_ids = wanted_subtypes([st.id for st in s.subtypes] or None, s.course_subtype_id)
+    # Both slot rows, lowest id first and before the seat locks: the history row below refers to the old slot too.
+    db.execute(select(TimeSlot.id).where(TimeSlot.id.in_([s.time_slot_id, body.time_slot_id])).order_by(TimeSlot.id).with_for_update(read=True))
     slot = valid_slot(db, body.time_slot_id, s.course_id, subtype_ids)
     old = s.time_slot
+    if s.status == "Active":  # only Active students hold a seat; in hours both batches share, the student keeps the one they have
+        take_seat(db, slot, without=s.id)
     db.add(StudentTimeSlotHistory(student_id=s.id, old_time_slot_id=old.id, new_time_slot_id=slot.id, changed_by=user.id, reason=body.reason))
     s.time_slot_id = slot.id
     audit(db, user.id, "STUDENT_TIME_SLOT_CHANGED", "Student", s.student_code, f"{s.full_name} moved from {old.name} to {slot.name}",
           {"time_slot": old.name}, {"time_slot": slot.name}, body.reason)
-    db.flush()
-    warn = capacity_warning(db, slot)
     db.commit()
     db.refresh(s)
-    return student_out(s) | {"capacity_warning": warn}
+    return student_out(s) | {"capacity_warning": False}
 
 
 @router.get("/students/{code}/time-slot-history")

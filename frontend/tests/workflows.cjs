@@ -17,11 +17,12 @@ function loadSource(source) {
 // Business rules live in the FastAPI backend (backend/tests). These cover the UI-side preview helpers only.
 const { validInstituteSlot, formatInstituteSlot, addMonthsClamped, eligibleTimeSlots } = loadSource('src/lib/schedule.ts');
 
-test('course time slots respect 8 AM to 9 PM and allow variable duration', () => {
+test('course time slots respect 8 AM to 10 PM and allow variable duration', () => {
   assert.equal(validInstituteSlot('08:00', '09:00'), true);
   assert.equal(validInstituteSlot('19:30', '21:00'), true);
   assert.equal(validInstituteSlot('07:59', '09:00'), false);
-  assert.equal(validInstituteSlot('20:00', '21:01'), false);
+  assert.equal(validInstituteSlot('21:00', '22:00'), true);
+  assert.equal(validInstituteSlot('21:00', '22:01'), false);
   assert.equal(validInstituteSlot('10:00', '10:00'), false);
   assert.equal(formatInstituteSlot('08:00', '09:30'), '8:00 AM – 9:30 AM');
   assert.equal(addMonthsClamped(new Date(2026, 0, 31), 1).getDate(), 28);
@@ -39,6 +40,57 @@ test('batch choices keep course-wide slots and match any selected subtype of the
   assert.deepEqual(eligibleTimeSlots(slots, 10, [4, 5]).map((slot) => slot.id), [1, 2, 3]);
   assert.deepEqual(eligibleTimeSlots(slots, 20, [4, 5]).map((slot) => slot.id), [4]);
   assert.equal(eligibleTimeSlots(undefined, 10, [4]), undefined);
+});
+
+// Module 04: course and batch forms, filters and the batch choice at admission.
+const batches = loadSource('src/lib/batches.ts');
+
+test('durations offer every month from 1 to 12, keep 18 and an unusual old value', () => {
+  assert.deepEqual(batches.durationOptions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18]);
+  assert.deepEqual(batches.durationOptions(24).slice(-2), [18, 24]);
+  assert.equal(batches.durationOptions(6).length, 13);
+  assert.equal(batches.months(1), '1 month');
+  assert.equal(batches.months(null), '—');
+});
+
+test('a timing uses every hour it touches', () => {
+  assert.deepEqual(batches.hoursOf('08:00', '09:00'), [8]);
+  assert.deepEqual(batches.hoursOf('20:00', '22:00'), [20, 21]);
+  assert.deepEqual(batches.hoursOf('08:00', '09:30'), [8, 9]);
+  assert.deepEqual(batches.hoursOf('09:00', '08:00'), []);
+});
+
+const b = (id, over) => ({ id, course_id: 1, course: { name: 'MS-CIT' }, course_subtype: null, name: `Batch ${id}`, timing: '8:00 AM – 9:00 AM', days: 'Mon – Sat', faculty: null,
+  kind: 'single', category: 'Morning', is_active: true, status: 'Running', is_full: false, seats_left: 4, ...over });
+
+test('batch filters work alone and together', () => {
+  const rows = [b(1), b(2, { kind: 'double', is_full: true }), b(3, { category: 'Night', is_active: false }), b(4, { course_id: 2, course: { name: 'AutoCAD' }, faculty: 'Neha' }), b(5, { status: 'Completed' })];
+  const ids = (over) => batches.filterBatches(rows, { ...batches.NO_FILTERS, ...over }).map((x) => x.id);
+  assert.deepEqual(ids({}), [1, 2, 3, 4]);
+  assert.deepEqual(ids({ status: 'ended' }), [5]);
+  assert.deepEqual(ids({ status: 'all' }), [1, 2, 3, 4, 5]);
+  assert.deepEqual(ids({ status: 'inactive' }), [3]);
+  assert.deepEqual(ids({ kind: 'double' }), [2]);
+  assert.deepEqual(ids({ part: 'Night' }), [3]);
+  assert.deepEqual(ids({ seats: 'full' }), [2]);
+  assert.deepEqual(ids({ seats: 'free', course: '1', status: 'active' }), [1]);
+  assert.deepEqual(ids({ q: 'neha autocad' }), [4]);
+  assert.deepEqual(ids({ q: 'neha', course: '1' }), []);
+});
+
+test('a full batch is never picked for an admission', () => {
+  const full = b(1, { is_full: true, seats_left: 0 });
+  assert.equal(batches.pickBatch([b(1), b(2)], ''), null);
+  assert.equal(batches.pickBatch([b(1)], '').id, 1);
+  assert.equal(batches.pickBatch([full], ''), null);
+  assert.equal(batches.pickBatch([full, b(2)], '1'), null);
+  assert.equal(batches.pickBatch([full, b(2)], '2').id, 2);
+  assert.equal(batches.pickBatch(undefined, '2'), null);
+  assert.equal(batches.seatsText(full), 'Full');
+  assert.equal(batches.seatsText(b(1, { seats_left: 1 })), '1 seat free');
+  assert.equal(batches.seatsText(b(1, { seats_left: 5, capacity_configured: false })), '5 seats free in batch · computers not set');
+  assert.equal(batches.seatsText(b(1, { is_full: true, seats_left: 0, capacity_configured: false })), 'Full');
+  assert.deepEqual(batches.groupByKind([b(1), b(2, { kind: 'double' }), b(3, { kind: 'custom' })]).map((g) => g.label), ['Single hour', 'Double hour', 'Other timing']);
 });
 
 // 19 Nov: bills and receipts open the chat for the registered number the same way the fee reminder does.

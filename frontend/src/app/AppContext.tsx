@@ -26,7 +26,8 @@ export interface User {
 interface Ctx {
   role: Role;
   user: User;
-  can: (perm: string) => boolean;
+  /** One permission, or any one of several. */
+  can: (perm: string | string[]) => boolean;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
   toast: (kind: ToastKind, title: string, body?: string) => void;
@@ -97,7 +98,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const can = useCallback((perm: string) => !!user && (user.role === 'Admin' || user.permissions.includes(perm)), [user]);
+  const can = useCallback((perm: string | string[]) => !!user && (user.role === 'Admin' || [perm].flat().some((p) => user.permissions.includes(p))), [user]);
 
   const value = useMemo<Ctx>(
     () => ({

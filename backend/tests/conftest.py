@@ -224,7 +224,7 @@ def ok(r, status=200):
 def course(admin):
     c = ok(admin.post("/courses", json={"code": "dca", "name": "Diploma in Computer Applications", "duration_months": 6, "fee": "7500"}), 201)
     slot = ok(admin.post("/time-slots", json={"course_id": c["id"], "name": "DCA Morning A", "start_time": "08:00", "end_time": "09:30",
-                                              "days": "Mon - Sat", "faculty": "Neha Gupta", "capacity": 2}), 201)
+                                              "days": "Mon - Sat", "faculty": "Neha Gupta", "capacity": 30}), 201)  # Module 04: a full batch refuses students
     return c | {"slot": slot}
 
 

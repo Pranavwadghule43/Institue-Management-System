@@ -32,7 +32,7 @@ service bill on A5 portrait (`src/components/PrintDocs.tsx`, `src/styles/print.c
 | Login | `/login` |
 | Dashboard | `/` — 8 required KPIs, quick actions, income trend, service desk, fee follow-ups, activity |
 | Students | `/students`, `/enquiries`, `/enquiries/new`, `/enquiries/:id`, `/students/new?enquiry=…`, `/students/:id` |
-| Academics | `/academics/courses` (includes scheduled time slots) |
+| Academics | `/academics/courses`, `/academics/batches` (timings, free seats, seats per hour) |
 | Student finance | `/fees/collect`, `/fees/payments`, `/fees/receipts`, `/fees/receipts/:no`, `/fees/reminders` |
 | Services | `/services/jobs` (board + list), `/services/jobs/:id`, `/services/customers`, `/services/customers/:id`, `/services/bills`, `/services/bills/new`, `/services/bills/:id` (Bill desk), `/services/master` |
 | Money | `/expenses`, `/finance/daily-cash`, `/finance/pnl`, `/reports`, `/reports/:slug` (all 25 reports) |

@@ -52,8 +52,9 @@ def test_successful_login_timings_omit_credentials(client, caplog):
 
 
 @pytest.mark.parametrize("path, maximum", [
-    ("/courses", 2), ("/courses/{course}/subtypes", 2), ("/time-slots?course_id={course}", 2),
-    ("/students", 4), ("/students/{student}/profile", 7), ("/staff", 3),
+    ("/courses", 2), ("/courses/{course}/subtypes", 2),
+    ("/time-slots?course_id={course}", 4),  # Module 04: + students per batch, + seats per hour; does not grow with rows
+    ("/students", 4), ("/students/{student}/profile", 8), ("/staff", 3),  # profile: + the course asked for in the enquiry (Module 03), one query
 ])
 def test_read_query_budgets(admin, course, student, path, maximum):
     with count_queries() as queries:

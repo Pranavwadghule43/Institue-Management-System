@@ -3,8 +3,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-export interface NavLeaf { label: string; to: string; perm?: string }
-export interface NavNode { label: string; icon: LucideIcon; to?: string; perm?: string; children?: NavLeaf[]; badge?: 'reminders' | 'jobs' | 'followups' }
+export interface NavLeaf { label: string; to: string; perm?: string | string[] }
+export interface NavNode { label: string; icon: LucideIcon; to?: string; perm?: string | string[]; children?: NavLeaf[]; badge?: 'reminders' | 'jobs' | 'followups' }
 export interface NavSection { label: string; items: NavNode[] }
 
 /* Mirrors the Information Architecture in 07_UI_UX_DESIGN_SPECIFICATION */
@@ -30,6 +30,7 @@ export const NAV: NavSection[] = [
         label: 'Academics', icon: BookOpen,
         children: [
           { label: 'Courses', to: '/academics/courses', perm: 'courses.manage' },
+          { label: 'Batches', to: '/academics/batches', perm: ['batches.manage', 'courses.manage', 'students.create'] },
         ],
       },
       {

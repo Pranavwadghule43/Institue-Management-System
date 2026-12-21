@@ -7,7 +7,7 @@ import { errText, useApp } from '../../app/AppContext';
 import {
   Badge, Confirm, Drawer, Empty, FeeStateBadge, Field, InstBadge, LoadError, Menu, PageHeader, Panel, Progress, SkeletonRows, StatusDot, Tabs,
 } from '../../components/ui';
-import { api, useQuery, write } from '../../api/client';
+import { ApiError, api, useQuery, write } from '../../api/client';
 import type { FeeSummary, Payment, Ref, Student, TimeSlot } from '../../api/types';
 import { date, dateTime, iso, money, n, relDays, toDate, toPaise } from '../../lib/format';
 import { feeReminderText, waLink } from '../../lib/whatsapp';
@@ -15,6 +15,7 @@ import NotFound from '../NotFound';
 import { PlanEditor, planError, type PlanRow } from '../../components/PlanEditor';
 import { SubtypeChecks } from '../../components/SubtypeChecks';
 import { eligibleTimeSlots } from '../../lib/schedule';
+import { BatchOptions } from '../../components/BatchOptions';
 import { PhotoPicker, StudentPhoto, useStudentPhoto, type PickedPhoto } from '../../components/StudentPhoto';
 import { EDUCATION_OPTIONS, OTHER, TITLES, joinOption, optionLabel, splitOption, type Gender, type Title } from '../../lib/enquiry';
 import { studentErrors, withGender, withTitle, type StudentFields } from '../../lib/admission';
@@ -489,7 +490,7 @@ function ChangeSlot({ open, s, onClose }: { open: boolean; s: Student; onClose: 
   const { data: slots, error, loading, reload } = useQuery<TimeSlot[]>(open ? '/time-slots' : null, { course_id: s.course.id, active: true, include_completed: false });
   const subtypeIds = s.course_subtypes.length ? s.course_subtypes.map((subtype) => subtype.id) : s.course_subtype ? [s.course_subtype.id] : [];
   const eligible = eligibleTimeSlots(slots, s.course.id, subtypeIds)?.filter((option) => option.id !== s.time_slot.id);
-  const selected = eligible?.some((option) => String(option.id) === slot) ?? false;
+  const selected = eligible?.some((option) => String(option.id) === slot && !option.is_full) ?? false;
   useEffect(() => {
     setSlot('');
     setReason('');
@@ -497,11 +498,12 @@ function ChangeSlot({ open, s, onClose }: { open: boolean; s: Student; onClose: 
   const save = async () => {
     setBusy(true);
     try {
-      const r = await write(api<{ capacity_warning: boolean }>(`/students/${s.code}/change-time-slot`, { method: 'POST', body: { time_slot_id: Number(slot), reason } }));
-      toast(r.capacity_warning ? 'info' : 'success', 'Batch changed', r.capacity_warning ? 'The new batch is now over capacity.' : undefined);
+      await write(api(`/students/${s.code}/change-time-slot`, { method: 'POST', body: { time_slot_id: Number(slot), reason } }));
+      toast('success', 'Batch changed');
       onClose();
     } catch (e) {
       toast('error', errText(e));
+      if (e instanceof ApiError && e.code === 'BATCH_FULL') reload(); // the student stays in the current batch; show the free seats again
     } finally {
       setBusy(false);
     }
@@ -510,12 +512,12 @@ function ChangeSlot({ open, s, onClose }: { open: boolean; s: Student; onClose: 
     <Drawer open={open} onClose={onClose} title="Change batch" sub={`Currently ${s.time_slot.name} · ${s.time_slot.timing}`}
       foot={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy || !selected || !!error} onClick={save}>{busy && <span className="spinner" />}Move student</button></>}>
       <div className="stack">
-        <Field label="New time slot" required htmlFor="cs-slot" hint={error ?
-          <button type="button" className="btn btn-ghost btn-sm" onClick={reload}>Could not load time slots. Retry</button>
-          : loading ? 'Loading time slots…' : eligible?.length === 0 ? 'There are no other compatible time slots.' : undefined}>
+        <Field label="New batch" required htmlFor="cs-slot" hint={error ?
+          <button type="button" className="btn btn-ghost btn-sm" onClick={reload}>Could not load batches. Retry</button>
+          : loading ? 'Loading batches…' : eligible?.length === 0 ? 'There are no other compatible batches.' : undefined}>
           <select id="cs-slot" className="select" value={selected ? slot : ''} disabled={!eligible?.length || !!error} onChange={(e) => setSlot(e.target.value)}>
             <option value="">Select…</option>
-            {eligible?.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.course_subtype?.name ?? 'Course-wide'} · {x.timing} · {x.seats_left} seats left</option>)}
+            <BatchOptions slots={eligible} />
           </select>
         </Field>
         <Field label="Reason" htmlFor="cs-r"><textarea id="cs-r" className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>

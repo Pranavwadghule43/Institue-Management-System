@@ -17,6 +17,7 @@ const EnquiryReports = lazy(() => import('./pages/students/EnquiryReports'));
 const MessageTemplates = lazy(() => import('./pages/students/MessageTemplates'));
 const StudentProfile = lazy(() => import('./pages/students/StudentProfile'));
 const Courses = lazy(() => import('./pages/academics/Academics').then((m) => ({ default: m.Courses })));
+const Batches = lazy(() => import('./pages/academics/Batches').then((m) => ({ default: m.Batches })));
 const FeeCollection = lazy(() => import('./pages/fees/FeeCollection'));
 const FeeReminders = lazy(() => import('./pages/fees/FeeFinance').then((m) => ({ default: m.FeeReminders })));
 const PaymentHistory = lazy(() => import('./pages/fees/FeeFinance').then((m) => ({ default: m.PaymentHistory })));
@@ -40,7 +41,7 @@ const Settings = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Se
 const Staff = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Staff })));
 
 /* Route guards are UX only — the API returns 401/403 regardless. */
-function Guard({ perm, children }: { perm: string; children: ReactNode }) {
+function Guard({ perm, children }: { perm: string | string[]; children: ReactNode }) {
   const { can } = useApp();
   return can(perm) ? <>{children}</> : <PermissionDenied />;
 }
@@ -86,7 +87,7 @@ export default function App() {
             <Route path="enquiries/:id/edit" element={<Guard perm="enquiries.edit"><EditEnquiry /></Guard>} />
             <Route path="students/:id" element={<Guard perm="students.view"><StudentProfile /></Guard>} />
             <Route path="academics/courses" element={<Guard perm="courses.manage"><Courses /></Guard>} />
-            <Route path="academics/batches" element={<Navigate to="/academics/courses" replace />} />
+            <Route path="academics/batches" element={<Guard perm={['batches.manage', 'courses.manage', 'students.create']}><Batches /></Guard>} />
             <Route path="fees/collect" element={<Guard perm="fees.collect"><FeeCollection /></Guard>} />
             <Route path="fees/payments" element={<Guard perm="fees.view"><PaymentHistory /></Guard>} />
             <Route path="fees/receipts" element={<Guard perm="receipts.view_print"><PaymentHistory receipts /></Guard>} />
