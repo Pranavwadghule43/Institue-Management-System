@@ -478,6 +478,8 @@ class StudentPayment(Base):
     __table_args__ = (
         CheckConstraint("amount > 0", name="student_payments_amount_check"),
         CheckConstraint("status IN ('Valid', 'Reversed')", name="student_payments_status_check"),
+        CheckConstraint("corrects_payment_id <> id", name="student_payments_corrects_check"),
+        UniqueConstraint("corrects_payment_id", name="student_payments_corrects_payment_id_key"),  # one payment is corrected once
         Index("idx_payments_student_date", "student_id", "received_at"),
     )
     id: Mapped[int] = pk()
@@ -493,6 +495,9 @@ class StudentPayment(Base):
     reversed_at: Mapped[datetime | None] = ts()
     reversal_reason: Mapped[str | None] = mapped_column(Text)
     idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True)
+    # Module 07: the cancelled payment this one replaces (Admin correction). received_at stays the day the money came in;
+    # the receipt's issued_at is the day of the correction.
+    corrects_payment_id: Mapped[int | None] = fk("student_payments.id")
 
 
 class StudentPaymentAllocation(Base):

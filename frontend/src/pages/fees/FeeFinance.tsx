@@ -1,17 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Download, FileDown, IndianRupee, MessageCircle, Printer, Search, SearchX, Undo2 } from 'lucide-react';
+import { Download, FileDown, IndianRupee, MessageCircle, PencilLine, Printer, Search, SearchX, Undo2 } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import {
-  Badge, Confirm, Empty, Field, LoadError, Modal, PageHeader, Pagination, Person, Segmented, SkeletonRows, Tabs, pager, useDebounced, usePage,
+  Badge, Confirm, Empty, Field, LoadError, Modal, MoneyInput, PageHeader, Pagination, Person, Segmented, SkeletonRows, Tabs, pager, useDebounced, usePage,
 } from '../../components/ui';
-import { api, download, useQuery, write, type Page } from '../../api/client';
-import type { PayMode, Payment, Receipt } from '../../api/types';
+import { api, download, newKey, useQuery, write, type Page } from '../../api/client';
+import type { FeeSummary, PayMode, Payment, Receipt } from '../../api/types';
 import { PAY_LABEL, PAY_MODES } from '../../lib/payModes';
 import { date, iso, money, relDays } from '../../lib/format';
 import { feeReminderText, receiptMessage, waLink } from '../../lib/whatsapp';
 import { WhatsAppSend } from '../../components/WhatsAppSend';
 import { FeeReceiptPrint, PrintArea, receiptPdf, receiptPrintData } from '../../components/PrintDocs';
+import { PayModePicker } from '../../components/PayModePicker';
+import { correctionLimit, correctionProblem, type CorrectionForm } from '../../lib/payments';
 import { saveFile } from '../../lib/pdf';
 import { PaymentsTable } from '../students/StudentProfile';
 import NotFound from '../NotFound';
@@ -99,6 +101,7 @@ export function ReceiptView() {
   const { no } = useParams();
   const { role, toast } = useApp();
   const [rev, setRev] = useState(false);
+  const [fix, setFix] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [wa, setWa] = useState(false);
@@ -127,6 +130,7 @@ export function ReceiptView() {
         crumbs={[['Student Finance'], ['Receipts', '/fees/receipts'], [r.receipt_no]]}
         actions={
           <>
+            {role === 'Admin' && r.status === 'Valid' && <button className="btn btn-secondary" onClick={() => setFix(true)}><PencilLine /> Correct payment</button>}
             {role === 'Admin' && r.status === 'Valid' && <button className="btn btn-danger-soft" onClick={() => { setReason(''); setRev(true); }}><Undo2 /> Reverse</button>}
             {r.status === 'Valid' && <button className="btn btn-whatsapp" onClick={() => setWa(true)}><MessageCircle /> Send on WhatsApp</button>}
             <button className="btn btn-secondary" onClick={savePdf} disabled={pdfBusy}>{pdfBusy ? <span className="spinner" /> : <FileDown />} Download PDF</button>
@@ -136,7 +140,12 @@ export function ReceiptView() {
       />
       {r.status === 'Reversed' && (
         <div className="callout danger no-print" style={{ marginBottom: 16 }}>
-          <Undo2 /> <span>Reversed on {date(r.reversed_at!)} — {r.reversal_reason}. The receipt below is the original as issued.</span>
+          <Undo2 /> <span>{r.replaced_by ? 'Cancelled and corrected' : 'Reversed'} on {date(r.reversed_at!)} — {r.reversal_reason}. {r.replaced_by && <>Replaced by <Link to={`/fees/receipts/${r.replaced_by}`}>{r.replaced_by}</Link>. </>}The receipt below is the original as issued.</span>
+        </div>
+      )}
+      {r.replaces && (
+        <div className="callout info no-print" style={{ marginBottom: 16 }}>
+          <PencilLine /> <span>Corrected receipt. It replaces <Link to={`/fees/receipts/${r.replaces}`}>{r.replaces}</Link>, which is cancelled. Payment date {date(r.payment_date ?? r.issued_at)}, receipt date {date(r.issued_at)}.</span>
         </div>
       )}
       <FeeReceiptPrint r={doc} />
@@ -184,7 +193,55 @@ export function ReceiptView() {
           <textarea id="rr" className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
       </Confirm>
+      {fix && <CorrectPayment r={r} onClose={() => setFix(false)} />}
     </>
+  );
+}
+
+/** Admin: cancel a wrongly entered payment and issue the corrected one with a new receipt, in one step. */
+function CorrectPayment({ r, onClose }: { r: Receipt; onClose: () => void }) {
+  const { toast } = useApp();
+  const nav = useNavigate();
+  const pay = r.snapshot.payment;
+  const [f, setF] = useState<CorrectionForm>({ amount: Number(pay.amount), mode: pay.mode, reference: pay.reference ?? '', remarks: pay.remarks ?? '', reason: '' });
+  const [busy, setBusy] = useState(false);
+  const key = useRef(newKey());
+  const sending = useRef(false);
+  const { data: fees } = useQuery<FeeSummary>(`/fees/students/${r.snapshot.student.code}/summary`);
+  useEffect(() => { key.current = newKey(); }, [f]);  // another content is another request; the same content is a retry
+  const limit = fees ? correctionLimit(Number(fees.balance), Number(pay.amount)) : 0;
+  const problem = fees ? correctionProblem(f, pay, limit) : 'Loading the balance…';
+  const set = <K extends keyof CorrectionForm>(k: K, v: CorrectionForm[K]) => setF((x) => ({ ...x, [k]: v }));
+  const save = async () => {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      const out = await write(api<{ receipt: Receipt }>(`/fees/payments/${r.payment_id}/correct`, {
+        method: 'POST', idempotencyKey: key.current,
+        body: { amount: String(f.amount), payment_mode: f.mode, reference: f.reference.trim() || null, remarks: f.remarks.trim() || null, reason: f.reason.trim() },
+      }));
+      toast('success', 'Payment corrected', `${r.receipt_no} is cancelled · new receipt ${out.receipt.receipt_no}`);
+      onClose();
+      nav(`/fees/receipts/${out.receipt.receipt_no}`);
+    } catch (e) {
+      toast('error', errText(e));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <Confirm open onClose={onClose} tone="danger" icon={<PencilLine />} title={`Correct receipt ${r.receipt_no}`} busy={busy} disabled={!!problem} onConfirm={save}
+      confirmLabel="Cancel old, issue corrected" body={`${money(pay.amount)} by ${pay.mode_label} from ${r.snapshot.student.name} is cancelled and replaced. Both receipts stay in the history. The payment date stays ${date(r.payment_date ?? r.issued_at)}.`}>
+      <div className="stack">
+        <Field label="Amount really received" required htmlFor="cp-amt" hint={fees ? `At most ${money(limit)}` : undefined}><MoneyInput id="cp-amt" allowPaise value={f.amount} onChange={(v) => set('amount', v)} /></Field>
+        <div className="field"><span className="field__label">Payment mode <span className="req">*</span></span><PayModePicker value={f.mode} onChange={(m) => set('mode', m)} /></div>
+        <Field label="Reference" required={f.mode === 'Bank'} htmlFor="cp-ref"><input id="cp-ref" className="input" maxLength={150} value={f.reference} onChange={(e) => set('reference', e.target.value)} /></Field>
+        <Field label="Remarks" htmlFor="cp-rem"><input id="cp-rem" className="input" value={f.remarks} onChange={(e) => set('remarks', e.target.value)} /></Field>
+        <Field label="Reason for the correction" required htmlFor="cp-why" hint={problem || 'Kept in the audit log'}><textarea id="cp-why" className="textarea" maxLength={1000} value={f.reason} onChange={(e) => set('reason', e.target.value)} /></Field>
+      </div>
+    </Confirm>
   );
 }
 

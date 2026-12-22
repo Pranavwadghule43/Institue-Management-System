@@ -122,18 +122,22 @@ export interface Payment {
   id: number; receipt_no: string | null; student: { code: string; name: string }; amount: Money; mode: PayMode; mode_label: string;
   reference: string | null; remarks: string | null; status: 'Valid' | 'Reversed'; received_at: string; collected_by: Ref | null;
   reversed_by: Ref | null; reversed_at: string | null; reversal_reason: string | null;
+  /** Admin correction (Module 07): receipt numbers of the cancelled payment and of its replacement. */
+  replaces?: string | null; replaced_by?: string | null;
 }
 export interface ReceiptSnapshot {
+  /** Since Module 07. Older receipts were always issued on the payment date. */
+  payment_date?: string; corrects?: { receipt_no: string; amount: Money; by: string } | null;
   receipt_no: string; issued_at: string; student: { code: string; name: string; guardian: string | null; mobile: string };
   course: { code: string; name: string }; course_subtype: string | null; time_slot: { name: string; timing: string; days: string };
-  joining_date?: string; course_expiry_date?: string | null; installments?: { no: number; due_date: string; amount: Money }[]; total_course_fee?: Money;
+  joining_date?: string; course_expiry_date?: string | null; installments?: { no: number; due_date: string; amount: Money; paid?: Money; state?: InstState }[]; total_course_fee?: Money;
   payment: { amount: Money; mode: PayMode; mode_label: string; reference: string | null; remarks: string | null; collected_by: string };
   amount_in_words: string; net_fee: Money; previous_paid: Money; total_paid: Money; balance: Money; next_payment_date: string;
   institute: { name: string | null; tagline: string | null; address: string | null; phone: string | null; email: string | null; receipt_heading: string; receipt_footer: string | null };
 }
 export interface Receipt {
   receipt_no: string; payment_id: number; issued_at: string; status: 'Valid' | 'Reversed'; reversed_at: string | null; reversal_reason: string | null;
-  next_payment_date: string; snapshot: ReceiptSnapshot;
+  next_payment_date: string; snapshot: ReceiptSnapshot; payment_date?: string; replaces?: string | null; replaced_by?: string | null;
   send_to?: { name: string; whatsapp_number: string } | null; // live registered WhatsApp number (19 Nov)
 }
 

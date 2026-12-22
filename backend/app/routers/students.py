@@ -470,7 +470,13 @@ def student_profile(code: str, db: Session = Depends(get_db), user: CurrentUser 
     reminders = db.scalars(select(FeeReminderEvent).where(FeeReminderEvent.student_id == s.id).order_by(FeeReminderEvent.opened_at.desc())).all()
     events = db.scalars(select(AuditLog).where(AuditLog.entity_type == "Student", AuditLog.entity_id == s.student_code)).all()
     names = user_names(db, [x.collected_by for x, _, _ in rows] + [x.reversed_by for x, _, _ in rows] + [r.opened_by for r in reminders] + [a.actor_id for a in events] + [s.created_by])
-    payments = [payment_out(x, receipt, s, names) for x, receipt, _ in rows[:20]]
+    codes = {x.id: receipt for x, receipt, _ in rows}  # Module 07: links between a cancelled payment and its correction, no extra query
+    links: dict[int, dict] = {}
+    for x, receipt, _ in rows:
+        if x.corrects_payment_id:
+            links.setdefault(x.id, {})["replaces"] = codes.get(x.corrects_payment_id)
+            links.setdefault(x.corrects_payment_id, {})["replaced_by"] = receipt
+    payments = [payment_out(x, receipt, s, names, links) for x, receipt, _ in rows[:20]]
     activity = (
         [{"at": x.received_at, "type": "payment", "title": f"Fee received · {money(x.amount)} ({x.payment_mode})", "by": user_ref(names, x.collected_by),
           "ref": receipt} for x, receipt, _ in rows]

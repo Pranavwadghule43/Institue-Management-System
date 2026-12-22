@@ -30,7 +30,8 @@ RELEASE_MIGRATIONS = ("2026-11-23_security_patches.sql", "2026-11-25_security_ra
                       "2026-11-26_aadhaar_final_removal.sql", "2026-11-26_service_bill_adjustments.sql",
                       "2026-12-14_enquiry_module_01.sql", "2026-12-15_enquiry_module_02.sql",
                       "2026-12-16_admission_module_03.sql", "2026-12-17_academics_module_04.sql",
-                      "2026-12-22_student_lifecycle_module_06.sql")
+                      "2026-12-22_student_lifecycle_module_06.sql",
+                      "2026-12-23_finance_module_07.sql")
 
 
 def _norm(t, dialect) -> str:

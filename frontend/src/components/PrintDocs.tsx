@@ -6,6 +6,7 @@ import logo from '../assets/logo.png';
 import watermark from '../assets/logo-watermark.png';
 import type { Bill, Receipt } from '../api/types';
 import { date, money } from '../lib/format';
+import { installmentMark } from '../lib/payments';
 import { docToPdf } from '../lib/pdf';
 
 export interface InstituteHead { name: string | null; tagline: string | null; address: string | null; phone: string | null }
@@ -36,8 +37,8 @@ const dd = (d: string | null | undefined) => (d ? date(d) : '');
 /* ------------------------------ Fee receipt ------------------------------ */
 
 export interface ReceiptPrintData {
-  receiptNo: string; issuedAt: string; joiningDate?: string | null; studentName: string; studentCode: string; amountInWords: string;
-  amount: string; installments: { due_date: string; amount: string }[]; course: string; totalCourseFee: string; paymentMode: string;
+  receiptNo: string; issuedAt: string; paymentDate?: string; replaces?: string | null; joiningDate?: string | null; studentName: string; studentCode: string; amountInWords: string;
+  amount: string; installments: { due_date: string; amount: string; paid?: string }[]; course: string; totalCourseFee: string; paymentMode: string;
   courseExpiry?: string | null; balance: string; nextPaymentDate: string; inst: InstituteHead; status: 'paid' | 'reversed';
 }
 
@@ -72,7 +73,7 @@ export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
         <div className="doc__body">
           <div className="doc__row3">
             <span><b>Receipt No :</b> {r.receiptNo}</span>
-            <span><b>Date :</b> {dd(r.issuedAt)}</span>
+            <span><b>Receipt Date :</b> {dd(r.issuedAt)}</span>
             <span><b>Joining Date</b> {dd(r.joiningDate)}</span>
           </div>
           <div className="doc__fill"><b>Received with Thanks From</b><span>{r.studentName} ({r.studentCode})</span></div>
@@ -83,7 +84,7 @@ export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
               {boxes.map((x, i) => (
                 <div className="doc__box" key={i}>
                   <span className={x ? '' : 'ph'}>{x ? dd(x.due_date) : 'Date'}</span>
-                  <span className={x ? '' : 'ph'}>{x ? money(x.amount) : 'Rs.'}</span>
+                  <span className={x ? '' : 'ph'}>{x ? money(x.amount) : 'Rs.'}{x && installmentMark(x) === 'paid' && <b className="doc__tick" title="Paid"> ✓</b>}{x && installmentMark(x) === 'part' && <small> (paid {money(x.paid!)})</small>}</span>
                 </div>
               ))}
             </div>
@@ -93,6 +94,7 @@ export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
               <small className="doc__label">AMOUNT RECEIVED</small>
               <div className="doc__big">{money(r.amount)}</div>
             </div>
+            {r.replaces && <div className="doc__corrected"><b>Corrected receipt</b><br />replaces {r.replaces}</div>}
             <div className="doc__side">
               <span><b>Balance :</b> {money(r.balance)}</span>
               <span><b>Next Due :</b> {/^\d{4}-/.test(r.nextPaymentDate) ? dd(r.nextPaymentDate) : r.nextPaymentDate}</span>
@@ -102,7 +104,8 @@ export function FeeReceiptPrint({ r }: { r: ReceiptPrintData }) {
             <span><b>Course Name :</b> {r.course}</span>
             <span><b>Total Course Fee</b> {money(r.totalCourseFee)}</span>
           </div>
-          <div className="doc__row2">
+          <div className="doc__row3 doc__row3--pay">
+            <span><b>Payment Date :</b> {dd(r.paymentDate ?? r.issuedAt)}</span>
             <span><b>Payment Mode :</b> {r.paymentMode}</span>
             <span><b>Course Expire Date :</b> {dd(r.courseExpiry)}</span>
           </div>
@@ -216,7 +219,7 @@ export function ServiceBillPrint({ b }: { b: BillPrintData }) {
 export function receiptPrintData(r: Receipt): ReceiptPrintData {
   const s = r.snapshot;
   return {
-    receiptNo: r.receipt_no, issuedAt: s.issued_at, joiningDate: s.joining_date, studentName: s.student.name, studentCode: s.student.code,
+    receiptNo: r.receipt_no, issuedAt: s.issued_at, paymentDate: s.payment_date, replaces: s.corrects?.receipt_no, joiningDate: s.joining_date, studentName: s.student.name, studentCode: s.student.code,
     amountInWords: s.amount_in_words, amount: s.payment.amount, installments: s.installments ?? [],
     course: `${s.course.code} — ${s.course.name}${s.course_subtype ? ` (${s.course_subtype})` : ''}`, totalCourseFee: s.total_course_fee ?? s.net_fee,
     paymentMode: `${s.payment.mode_label}${s.payment.reference ? ` · ${s.payment.reference}` : ''}`, courseExpiry: s.course_expiry_date,

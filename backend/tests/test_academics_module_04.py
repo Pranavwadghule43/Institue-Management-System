@@ -593,7 +593,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
             apply(security)  # run again later, it must keep the rights of the newer tables
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
-            assert [p for p in drift(eng) if "batch_removed_at" not in p] == []  # Module 06 adds that column afterwards
+            assert [p for p in drift(eng) if "batch_removed_at" not in p and "corrects_payment_id" not in p] == []  # Module 06 adds that column afterwards
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

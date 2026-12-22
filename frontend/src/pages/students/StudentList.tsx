@@ -233,7 +233,7 @@ function RowMenu({ s, onDelete }: { s: StudentRow; onDelete: () => void }) {
           <Pencil /> Edit details
         </button>
       )}
-      {s.next_due && (
+      {s.next_due && s.status === 'Active' && (
         <a className="menu__item" href={waLink(s.whatsapp_number || s.mobile, feeReminderText(s.full_name, s.next_due.amount, s.next_due.due_date, s.balance ?? 0))} target="_blank" rel="noreferrer">
           <MessageCircle /> WhatsApp reminder
         </a>

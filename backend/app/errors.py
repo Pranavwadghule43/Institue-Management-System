@@ -72,6 +72,7 @@ CONSTRAINT_ERRORS = {
     "enquiries_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This enquiry was already submitted. Refresh the enquiry list."),
     "message_templates_name_key": ("TEMPLATE_NAME_EXISTS", "A template with this name already exists."),
     "student_payments_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for another request."),
+    "student_payments_corrects_payment_id_key": ("PAYMENT_ALREADY_REVERSED", "This payment is already corrected."),
     "service_payments_idempotency_key_key": ("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for another request."),
     "service_payments_bill_id_key": ("BILL_ALREADY_PAID", "This bill is already paid."),
 }

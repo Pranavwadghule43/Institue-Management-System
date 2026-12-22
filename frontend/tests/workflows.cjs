@@ -206,3 +206,17 @@ test('17 Dec: the printed receipt shows every installment and keeps the 8 boxes 
     for (let i = 0; i < count; i += 1) assert.ok(text.includes(String(701 + i)), `installment ${i + 1} of ${count}`);
   }
 });
+
+test('Module 07: the receipt prints both dates, marks paid installments and names the receipt it corrects', () => {
+  const { createElement } = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const base = { receiptNo: 'RCP-2', issuedAt: '2026-12-22', paymentDate: '2026-12-19', studentName: 'आर्या पाटील', studentCode: 'UC-1', amountInWords: 'x', amount: '1000.00',
+    course: 'TALLY', totalCourseFee: '9000.00', paymentMode: 'Cash', balance: '7000.00', nextPaymentDate: 'NIL', inst: { name: 'Test' }, status: 'paid',
+    installments: [{ due_date: '2027-01-01', amount: '700.00', paid: '700.00' }, { due_date: '2027-02-01', amount: '700.00', paid: '300.00' }, { due_date: '2027-03-01', amount: '700.00', paid: '0.00' }] };
+  const html = (over = {}) => renderToStaticMarkup(createElement(FeeReceiptPrint, { r: { ...base, ...over } }));
+  const text = html({ replaces: 'RCP-1' });
+  for (const part of ['19 Dec 2026', '22 Dec 2026', 'आर्या पाटील', 'replaces RCP-1', '(paid ₹300)']) assert.ok(text.includes(part), part);
+  assert.equal(text.split('doc__tick').length - 1, 1);
+  const older = html({ paymentDate: undefined, installments: base.installments.map(({ paid, ...x }) => x) }); // a receipt from before Module 07
+  assert.ok(!older.includes('doc__tick') && !older.includes('replaces') && older.split('22 Dec 2026').length === 3);
+});

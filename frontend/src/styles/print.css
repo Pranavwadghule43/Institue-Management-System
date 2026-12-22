@@ -272,6 +272,26 @@
   font-weight: 800;
 }
 
+/* A5 landscape leaves 138mm: ten installments, a long bank reference and a correction note fit on it. */
+.doc--receipt .doc__body {
+  padding-bottom: 2mm;
+}
+.doc__row3.doc__row3--pay {
+  grid-template-columns: 0.95fr 1.05fr 1.15fr;
+  margin-bottom: 0.5mm;
+}
+.doc__tick {
+  color: #1a7f37;
+}
+.doc__box small {
+  font-size: 6pt;
+}
+.doc__corrected {
+  padding: 0.5mm 2mm;
+  border: 1px solid #222;
+  font-size: 8pt;
+  text-align: center;
+}
 .doc__stamp {
   position: absolute;
   top: 40%;

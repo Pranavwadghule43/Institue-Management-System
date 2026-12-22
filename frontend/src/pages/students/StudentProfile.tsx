@@ -70,7 +70,7 @@ export default function StudentProfile() {
             </div>
           </div>
           <div className="row" style={{ flexWrap: 'wrap' }}>
-            {nx && fees && (
+            {nx && fees && s.status === 'Active' && (
               <a className="btn btn-whatsapp" href={waLink(s.whatsapp_number || s.mobile, feeReminderText(s.full_name, nx.amount, nx.due_date, fees.balance))} target="_blank" rel="noreferrer">
                 <MessageCircle /> Remind
               </a>
@@ -618,7 +618,10 @@ export function PaymentsTable({ rows, showStudent }: { rows: Payment[]; showStud
               </td>
               <td>{x.collected_by?.name ?? '—'}</td>
               <td className="ta-r num" style={{ fontWeight: 700, textDecoration: x.status === 'Reversed' ? 'line-through' : undefined }}>{money(x.amount)}</td>
-              <td>{x.status === 'Valid' ? <Badge tone="success" dot>Valid</Badge> : <Badge tone="danger" dot>Reversed</Badge>}</td>
+              <td>
+                {x.status === 'Valid' ? <Badge tone="success" dot>Valid</Badge> : <Badge tone="danger" dot>{x.replaced_by ? 'Corrected' : 'Reversed'}</Badge>}
+                {(x.replaced_by || x.replaces) && <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{x.replaced_by ? `Replaced by ${x.replaced_by}` : `Replaces ${x.replaces}`}</div>}
+              </td>
               <td className="ta-r">
                 {x.receipt_no && (
                   <Link className="icon-btn sm" to={`/fees/receipts/${x.receipt_no}`} aria-label="View receipt" data-tip="Receipt">

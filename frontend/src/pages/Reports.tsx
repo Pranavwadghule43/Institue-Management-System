@@ -27,7 +27,7 @@ interface ReportData extends ReportRows { page: number; page_size: number; pages
 interface ExportData extends ReportRows { filter_text: string; generated_by: string }
 
 const ICONS: Record<string, LucideIcon> = {
-  'student-list': Users, 'course-wise': BookOpen, 'batch-wise': Layers, 'fee-collection': IndianRupee, 'pending-fee': BadgeIndianRupee,
+  'student-list': Users, 'course-wise': BookOpen, 'batch-wise': Layers, 'fee-collection': IndianRupee, 'fee-by-course': BookOpen, 'fee-by-mode': PieChart, 'pending-fee': BadgeIndianRupee,
   'payment-history': History, 'daily-collection': CalendarDays, expense: Receipt, 'service-income': Briefcase, 'daily-cash': Wallet,
   'monthly-income': TrendingUp, pnl: LineChart, 'staff-collection': UserCog, 'staff-activity': ClipboardList, 'deleted-records': ShieldCheck,
   'daily-service': CalendarDays, 'monthly-service': TrendingUp, 'service-revenue': BadgeIndianRupee, 'customer-history': Users,

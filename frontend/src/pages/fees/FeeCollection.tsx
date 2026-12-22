@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { CheckCircle2, IndianRupee, MessageCircle, Printer, Search, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, IndianRupee, MessageCircle, Printer, Search, X } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
-import { Avatar, Confirm, Empty, FeeStateBadge, Field, InstBadge, LoadError, Modal, MoneyInput, PageHeader, Panel, Progress, SkeletonRows, useDebounced } from '../../components/ui';
-import { api, newKey, useQuery, write, type Page } from '../../api/client';
+import { Avatar, Confirm, Empty, FeeStateBadge, Field, InstBadge, LoadError, Modal, MoneyInput, PageHeader, Panel, Progress, SkeletonRows, StatusDot, useDebounced } from '../../components/ui';
+import { ApiError, api, newKey, useQuery, write, type Page } from '../../api/client';
 import type { FeeSummary, PayMode, Payment, Receipt, StudentRow } from '../../api/types';
 import { date, money, n } from '../../lib/format';
 import { receiptMessage } from '../../lib/whatsapp';
@@ -11,6 +11,7 @@ import { WhatsAppSend } from '../../components/WhatsAppSend';
 import { PayModePicker } from '../../components/PayModePicker';
 import { receiptPdf } from '../../components/PrintDocs';
 import { isDigital } from '../../lib/payModes';
+import { statusLabel } from '../../lib/lifecycle';
 
 type Summary = FeeSummary & { student: { code: string; name: string; mobile: string; whatsapp_number?: string; status: string; course: { code: string; name: string }; time_slot: string } };
 
@@ -30,7 +31,9 @@ export default function FeeCollection() {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ payment: Payment; receipt: Receipt } | null>(null);
   const [wa, setWa] = useState<Receipt | null>(null);
+  const [duplicate, setDuplicate] = useState('');  // the server's warning about the same payment a moment ago
   const key = useRef(newKey());
+  const sending = useRef(false);  // a second click before the button is disabled never sends anything
 
   const bal = n(sum?.balance);
   const nd = sum?.next_due;
@@ -48,18 +51,40 @@ export default function FeeCollection() {
   };
   const valid = !errors.amount && !errors.ref;
 
+  // After a saved payment the form is emptied and the student closed, however the dialog is left: the same payment can't be sent again.
+  const finish = () => {
+    setDone(null);
+    setAmount('');
+    setRef('');
+    setRemark('');
+    setSubmitted(false);
+    setParams({});
+  };
+
   const collect = async () => {
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     try {
       const r = await write(api<{ payment: Payment; receipt: Receipt }>(`/fees/students/${sid}/payments`, {
-        method: 'POST', idempotencyKey: key.current, body: { amount: String(amount), payment_mode: mode, reference: ref || null, remarks: remark || null },
+        method: 'POST', idempotencyKey: key.current, body: { amount: String(amount), payment_mode: mode, reference: ref || null, remarks: remark || null, ...(duplicate ? { confirm_duplicate: true } : {}) },
       }));
       key.current = newKey();
       setConfirm(false);
+      setDuplicate('');
       setDone(r);
     } catch (e) {
-      toast('error', errText(e));
+      if (e instanceof ApiError && e.code === 'POSSIBLE_DUPLICATE_PAYMENT') setDuplicate(e.message);
+      else {
+        toast('error', errText(e));
+        if (e instanceof ApiError && e.code === 'IDEMPOTENCY_KEY_REUSED') {  // an earlier try was saved after all: show the real balance
+          key.current = newKey();
+          setConfirm(false);
+          await write(Promise.resolve());
+        }
+      }
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -78,7 +103,7 @@ export default function FeeCollection() {
                     <Link to={`/students/${sum.student.code}`} style={{ color: 'inherit' }}>{sum.student.name}</Link>
                   </div>
                   <div className="muted" style={{ fontSize: 12.5 }}>{sum.student.code} · {sum.student.mobile} · {sum.student.course.code} · {sum.student.time_slot}</div>
-                  <div style={{ marginTop: 6 }}><FeeStateBadge s={sum.fee_state} /></div>
+                  <div className="row" style={{ marginTop: 6 }}><FeeStateBadge s={sum.fee_state} />{sum.student.status !== 'Active' && <StatusDot s={statusLabel(sum.student.status)} />}</div>
                 </div>
                 <button className="btn btn-ghost btn-sm" onClick={() => setParams({})}><X /> Change</button>
               </div>
@@ -124,7 +149,7 @@ export default function FeeCollection() {
           <section className="panel">
             <div className="panel__head">
               <h2>2 · Payment</h2>
-              <span className="muted" style={{ fontSize: 12 }}>{date(new Date())}</span>
+              <span className="muted" style={{ fontSize: 12 }}>Payment date {date(new Date())}</span>
             </div>
             {!sum ? (
               <Empty icon={<IndianRupee />} title="Select a student first" body="Search by name, mobile number or Student ID to load the fee summary." />
@@ -164,7 +189,7 @@ export default function FeeCollection() {
                       <strong className="num">{money(bal - Number(amount))}</strong>
                     </div>
                   ) : null}
-                  <button className="btn btn-accent btn-lg btn-block" onClick={() => { setSubmitted(true); if (valid) setConfirm(true); }}>
+                  <button className="btn btn-accent btn-lg btn-block" onClick={() => { setSubmitted(true); if (valid) { setDuplicate(''); setConfirm(true); } }}>
                     <IndianRupee /> Collect {amount ? money(Number(amount)) : 'fee'}
                   </button>
                 </div>
@@ -176,7 +201,8 @@ export default function FeeCollection() {
 
       {sum && (
         <Confirm open={confirm} onClose={() => setConfirm(false)} icon={<IndianRupee />} title={`Collect ${money(Number(amount))}?`}
-          body="Please confirm the amount and student before saving. A receipt number will be issued." confirmLabel="Confirm & save" busy={busy} onConfirm={collect}>
+          body="Please confirm the amount and student before saving. A receipt number will be issued." confirmLabel={duplicate ? 'Yes, record a second payment' : 'Confirm & save'} tone={duplicate ? 'danger' : 'primary'} busy={busy} onConfirm={collect}>
+          {duplicate && <div className="callout warning" role="alert" style={{ marginBottom: 12 }}><AlertTriangle /> <span>{duplicate}</span></div>}
           <div className="summary-box">
             <div className="kv"><span>Student</span><strong>{sum.student.name} · {sum.student.code}</strong></div>
             <div className="kv"><span>Mode</span><strong>{mode}{ref && ` · ${ref}`}</strong></div>
@@ -193,7 +219,7 @@ export default function FeeCollection() {
           onShared={(event_type) => api(`/receipts/${wa.receipt_no}/share-events`, { method: 'POST', body: { event_type } }).catch(() => {})} />
       )}
 
-      <Modal open={!!done} onClose={() => setDone(null)}>
+      <Modal open={!!done} onClose={finish}>
         {done && (
           <>
             <div className="modal__head">
@@ -205,8 +231,8 @@ export default function FeeCollection() {
             </div>
             <div style={{ height: 16 }} />
             <div className="modal__foot">
-              <button className="btn btn-whatsapp" onClick={() => { setWa(done.receipt); setDone(null); }}><MessageCircle /> Send on WhatsApp</button>
-              <button className="btn btn-secondary" onClick={() => { setDone(null); setParams({}); }}>Collect another</button>
+              <button className="btn btn-whatsapp" onClick={() => { setWa(done.receipt); finish(); }}><MessageCircle /> Send on WhatsApp</button>
+              <button className="btn btn-secondary" onClick={finish}>Collect another</button>
               <button className="btn btn-primary" onClick={() => nav(`/fees/receipts/${done.receipt.receipt_no}`)}><Printer /> Print receipt</button>
             </div>
           </>

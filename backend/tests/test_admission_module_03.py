@@ -559,7 +559,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
             # Module 04 adds its own table afterwards; test_academics_module_04.py checks the complete schema
-            assert [p for p in drift(eng) if "seat_limits" not in p and "batch_removed_at" not in p] == []
+            assert [p for p in drift(eng) if "seat_limits" not in p and "batch_removed_at" not in p and "corrects_payment_id" not in p] == []
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

@@ -94,7 +94,7 @@ def test_pnl_dashboard_and_reports_agree(admin, day):
 def test_all_25_reports_run_and_export(admin, day, make_staff):
     catalog = ok(admin.get("/reports"))
     # Module 05: 8 admission, batch, computer and course reports added (34); every report also prints and saves a PDF
-    assert len(catalog) == 36 == len(REPORTS) and all(r["exports"] == ["xlsx", "pdf", "print"] for r in catalog)
+    assert len(catalog) == 38 == len(REPORTS) and all(r["exports"] == ["xlsx", "pdf", "print"] for r in catalog)
     for i, r in enumerate(catalog):
         if i and i % 25 == 0:  # Module 05: 34 exports in one go pass the per-user export limit (30); the limit itself is unchanged
             ratelimit.reset()
@@ -109,7 +109,7 @@ def test_all_25_reports_run_and_export(admin, day, make_staff):
     assert admin.get("/reports/fee-collection", params={"date_from": "2026-02-01", "date_to": "2026-01-01"}).status_code == 400
     viewer = make_staff(["reports.view"])
     assert viewer.get("/reports/staff-activity").status_code == 403  # audit-derived reports need audit.view
-    assert len(ok(viewer.get("/reports"))) == 25  # Module 05: the 6 reports with student names also need students.view
+    assert len(ok(viewer.get("/reports"))) == 27  # Module 05: the 6 reports with student names also need students.view
 
 
 def test_search_sidebar_notifications_and_staff_dashboard(admin, day, make_staff, client):

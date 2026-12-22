@@ -173,6 +173,28 @@ def payment_history(db, f):
              "amount": p.amount, "valid_amount": p.amount if p.status == "Valid" else ZERO, "reversal_reason": p.reversal_reason} for p, s, rc in rows]
 
 
+def _collected(db, f, *by):
+    """Valid student payments of the period, grouped. Reversed and corrected-away payments are not in it, service bills never are."""
+    start, end = _range(f)
+    stmt = (select(*by, func.count(), func.sum(P.amount)).select_from(P).join(Student, Student.id == P.student_id).join(Course, Course.id == Student.course_id)
+            .where(P.status == "Valid", P.received_at >= start, P.received_at < end))
+    if f.payment_mode:
+        stmt = stmt.where(P.payment_mode == f.payment_mode)
+    if f.staff_id:
+        stmt = stmt.where(P.collected_by == f.staff_id)
+    if f.course_id:
+        stmt = stmt.where(Student.course_id == f.course_id)
+    return db.execute(stmt.group_by(*by).order_by(func.sum(P.amount).desc(), *by)).all()
+
+
+def collection_by_course(db, f):
+    return [{"course": name, "code": code, "receipts": n, "collected": amount} for _, name, code, n, amount in _collected(db, f, Course.id, Course.name, Course.code)]
+
+
+def collection_by_mode(db, f):
+    return [{"mode": PAY_LABEL[mode], "receipts": n, "collected": amount} for mode, n, amount in _collected(db, f, P.payment_mode)]
+
+
 def daily_collection(db, f):
     return [{"date": date.fromisoformat(d["key"]), "receipts": d["receipts"], "collected": d["fees"]} for d in reversed(series(db, f.date_from, f.date_to))]
 
@@ -724,9 +746,16 @@ REPORTS = {r.slug: r for r in [
     Report("fee-collection", "Fee collection", "Students & fees", "Valid (non-reversed) payments in the period",
            [("receipt", "Receipt", T), ("date", "Date", DT), ("student_code", "Student ID", T), ("student", "Student", T), ("mode", "Mode", T),
             ("collected_by", "Collected by", T), ("amount", "Amount", M)], fee_collection, ("payment_mode", "staff_id", "course_id")),
+    Report("fee-by-course", "Course-wise fee collection", "Students & fees", "Student fees received in the period per course",
+           [("course", "Course", T), ("code", "Code", T), ("receipts", "Receipts", I), ("collected", "Collected", M)], collection_by_course,
+           ("payment_mode", "staff_id", "course_id"), note="Student fees only, by payment date. Cancelled payments and service bills are not included."),
+    Report("fee-by-mode", "Mode-wise fee collection", "Students & fees", "Student fees received in the period per payment mode",
+           [("mode", "Payment mode", T), ("receipts", "Receipts", I), ("collected", "Collected", M)], collection_by_mode,
+           ("payment_mode", "staff_id", "course_id"), note="Student fees only, by payment date. Cancelled payments and service bills are not included."),
     Report("pending-fee", "Pending fee", "Students & fees", "Active students with an outstanding balance",
            [("code", "Student ID", T), ("student", "Student", T), ("mobile", "Mobile", T), ("course", "Course", T), ("fee_state", "Fee state", T),
-            ("next_due", "Next due", D), ("net_fee", "Net fee", M), ("paid", "Paid", M), ("balance", "Balance", M)], pending_fee, ("course_id", "fee_status"), dated=False),
+            ("next_due", "Next due", D), ("net_fee", "Net fee", M), ("paid", "Paid", M), ("balance", "Balance", M)], pending_fee, ("course_id", "fee_status"), dated=False,
+           note="Active students only. The balance of an Inactive, Completed, Dropout or Left student stays in the student's profile."),
     Report("payment-history", "Payment history", "Students & fees", "Every payment including reversals",
            [("receipt", "Receipt", T), ("date", "Date", DT), ("student", "Student", T), ("mode", "Mode", T), ("status", "Status", T),
             ("amount", "Amount", N), ("valid_amount", "Valid amount", M), ("reversal_reason", "Reversal reason", T)], payment_history, ("payment_mode", "staff_id", "course_id")),

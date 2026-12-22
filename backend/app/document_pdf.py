@@ -1,4 +1,5 @@
 """Render private PDFs from the same persisted values used by IMS print views."""
+from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
 from xml.sax.saxutils import escape
@@ -62,7 +63,9 @@ def render_pdf(kind: str, data: dict, font_path: str, *, service_login: tuple[st
             details(("Student", f"{student['name']} ({student['code']})"), ("Guardian", student.get("guardian")),
                     ("Course", data["course"]["name"]), ("Course subtypes", data.get("course_subtype")),
                     ("Batch", f"{slot['name']} · {slot['timing']}"), ("Joining date", data.get("joining_date")),
-                    ("Course expiry", data.get("course_expiry_date")), ("Issued", data["issued_at"][:10])),
+                    ("Course expiry", data.get("course_expiry_date")), ("Payment date", data.get("payment_date")),
+                    ("Receipt date", local_date(datetime.fromisoformat(data["issued_at"])).isoformat()),
+                    ("Corrected receipt", f"Replaces {data['corrects']['receipt_no']}" if data.get("corrects") else None)),
             Spacer(1, 12),
             details(("Received (INR)", payment["amount"]), ("Amount in words", data["amount_in_words"]),
                     ("Payment method", payment.get("mode_label") or payment.get("mode")),
@@ -73,9 +76,9 @@ def render_pdf(kind: str, data: dict, font_path: str, *, service_login: tuple[st
         ])
         if data.get("installments"):
             story.extend([Spacer(1, 12), para("Installment schedule", heading),
-                          table([("Installment", "Due date", "Amount (INR)")] + [
-                              (row["no"], row["due_date"], row["amount"]) for row in data["installments"]
-                          ], [130, 180, 190], header=True)])
+                          table([("Installment", "Due date", "Amount (INR)", "Paid (INR)", "Status")] + [
+                              (row["no"], row["due_date"], row["amount"], row.get("paid", ""), row.get("state", "")) for row in data["installments"]
+                          ], [80, 110, 110, 100, 100], header=True)])
         footer = institute.get("receipt_footer")
     else:
         payment = data["payment"]
