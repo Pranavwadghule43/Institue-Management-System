@@ -366,8 +366,8 @@ def test_staff_cannot_admit_into_a_full_batch(admin, cit, make_staff):
 def test_who_holds_a_seat(admin, cit):
     a, b, c, d = admit(admin, cit, cit["a"], 4)  # fees and payment play no part
     assert left(admin, cit["a"]) == [46]
-    ok(admin.post(f"/students/{a}/mark-completed", json={}))
-    ok(admin.post(f"/students/{b}/mark-left", json={"reason": "Moved to another city"}))
+    ok(admin.post(f"/students/{a}/mark-completed", json={"reason": "Course finished"}))  # Module 06: every status change has a reason
+    ok(admin.post(f"/students/{b}/status", json={"status": "Dropout", "reason": "Moved to another city"}))
     ok(admin.post(f"/students/{c}/archive", json={"reason": "Duplicate record"}))
     assert left(admin, cit["a"]) == [49]
     limit(admin, 1, 8)
@@ -593,7 +593,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
             apply(security)  # run again later, it must keep the rights of the newer tables
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
-            assert drift(eng) == []
+            assert [p for p in drift(eng) if "batch_removed_at" not in p] == []  # Module 06 adds that column afterwards
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

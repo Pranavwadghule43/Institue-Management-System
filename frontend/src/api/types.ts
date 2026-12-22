@@ -2,7 +2,8 @@
 
 export type Role = 'Admin' | 'Staff';
 export type PayMode = 'Cash' | 'GPay' | 'PhonePe' | 'UPI' | 'Card' | 'Bank';
-export type StudentStatus = 'Active' | 'Completed' | 'Left';
+/** Left is legacy (before Module 06): shown and filtered, never set. */
+export type StudentStatus = 'Active' | 'Inactive' | 'Completed' | 'Dropout' | 'Left';
 export type JobStatus = 'Pending' | 'In Process' | 'On Hold' | 'Completed' | 'Cancelled';
 export type BillStatus = 'Paid' | 'Unpaid' | 'Cancelled';
 export type EnquiryStatus = 'New' | 'Pending' | 'Follow-Up' | 'Converted' | 'Not Interested';
@@ -88,9 +89,14 @@ export interface EnquiryActivity { at: string; by: Ref | null; action: string; o
 
 export interface StudentRow {
   code: string; full_name: string; guardian_name: string | null; mobile: string; whatsapp_number: string; course: { id: number; code: string; name: string };
-  time_slot: { id: number; name: string }; admission_date: string; status: StudentStatus; net_fee: Money; paid: Money; balance: Money;
-  paid_pct: number; fee_state: FeeState; next_due: { due_date: string; amount: Money } | null; archived: boolean;
+  time_slot: { id: number; name: string }; batch_removed_at: string | null; admission_date: string; status: StudentStatus;
+  /** null for people who may not see fees; fee_state is null then too. */
+  net_fee: Money | null; paid: Money | null; balance: Money | null;
+  paid_pct: number | null; fee_state: FeeState | null; next_due: { due_date: string; amount: Money } | null; archived: boolean;
 }
+export interface StudentCounts { total: number; active: number; by_status: Record<StudentStatus, number> }
+export interface StatusEvent { at: string; from: StudentStatus | null; to: StudentStatus | null; kind: 'change' | 'restore' | 'correction'; reason: string | null; by: Ref | null }
+export interface Reactivation { eligible: boolean; reason: string | null; notes: string[]; seats_left: number; time_slot: { id: number; name: string; timing: string } }
 export interface Student {
   code: string; title: 'Mr.' | 'Mrs.' | 'Miss' | null; full_name: string;
   /** No longer collected (Module 03); older students may still have a value. Same for email. */
@@ -102,7 +108,10 @@ export interface Student {
   remark: string | null; status: StudentStatus; admission_date: string;
   course: { id: number; code: string; name: string; duration_months: number | null }; course_subtype: { id: number; name: string } | null; course_subtypes: { id: number; name: string }[];
   time_slot: { id: number; name: string; timing: string; days: string; faculty: string | null };
-  agreed_fee: Money; discount: Money; net_fee: Money; archived: boolean; created_at: string; updated_at: string;
+  /** Set: the student is in no batch any more and time_slot is the last one. */
+  batch_removed_at: string | null;
+  /** null for people who may not see fees. */
+  agreed_fee: Money | null; discount: Money | null; net_fee: Money | null; archived: boolean; created_at: string; updated_at: string;
 }
 export interface ScheduleRow { no: number; label: string; due_date: string; amount: Money; paid: Money; state: InstState }
 export interface FeeSummary {

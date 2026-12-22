@@ -17,7 +17,7 @@ from openpyxl.styles import Font
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
-from ..common import PAY_LABEL, PAY_MODES, ZERO, Paging, audit, bounds, like, local_date, money, now, paging, today, user_names
+from ..common import PAY_LABEL, PAY_MODES, STATUS_LABEL, STUDENT_STATUSES, ZERO, Paging, StudentStatus, audit, bounds, like, local_date, money, now, paging, today, user_names
 from ..config import settings
 from ..db import get_db
 from ..errors import AppError, not_found
@@ -35,7 +35,6 @@ from .jobs import OPEN
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 EXPORT_MAX_ROWS = 10_000  # the Module 01 limit for Excel; PDF and print hold 1,000 (checked by the screen)
-STUDENT_STATUSES = ("Active", "Completed", "Left")
 
 
 @dataclass
@@ -45,6 +44,9 @@ class F:
     course_id: int | None = None
     time_slot_id: int | None = None
     student_status: str | None = None
+    student_state: str | None = None  # Module 06, with the two dates: the student list's own filters, so its export holds the same rows
+    admitted_from: date | None = None
+    admitted_to: date | None = None
     fee_status: str | None = None
     staff_id: int | None = None
     service_id: int | None = None
@@ -88,18 +90,32 @@ def _month_label(key: str) -> str:
 # ----------------------------------------------------------------- students & fees
 
 
+def _status_since():
+    """When each student got the present status, from the audit log. Missing for a student whose status never changed."""
+    return (select(AuditLog.entity_id.label("code"), func.max(AuditLog.created_at).label("at"))
+            .where(AuditLog.entity_type == "Student", AuditLog.action == "STUDENT_STATUS_CHANGED").group_by(AuditLog.entity_id).subquery())
+
+
 def student_list(db, f):
-    stmt = select(Student).options(joinedload(Student.course), joinedload(Student.time_slot)).where(Student.deleted_at.is_(None)).order_by(Student.student_code)
+    since = _status_since()
+    stmt = select(Student, since.c.at).outerjoin(since, since.c.code == Student.student_code).options(joinedload(Student.course), joinedload(Student.time_slot)).where(Student.deleted_at.is_(None)).order_by(Student.student_code)
     if f.course_id:
         stmt = stmt.where(Student.course_id == f.course_id)
     if f.time_slot_id:
-        stmt = stmt.where(Student.time_slot_id == f.time_slot_id)
+        stmt = stmt.where(Student.time_slot_id == f.time_slot_id, Student.batch_removed_at.is_(None))
     if f.student_status:
         stmt = stmt.where(Student.status == f.student_status)
+    if f.student_state:
+        stmt = stmt.where(Student.status == "Active" if f.student_state == "active" else Student.status != "Active")
+    if f.admitted_from:
+        stmt = stmt.where(Student.admission_date >= f.admitted_from)
+    if f.admitted_to:
+        stmt = stmt.where(Student.admission_date <= f.admitted_to)
     if f.q:
         stmt = stmt.where(or_(Student.full_name.ilike(like(f.q)), Student.student_code.ilike(like(f.q)), Student.mobile.like(like(f.q))))
-    return [{"code": s.student_code, "name": s.full_name, "mobile": s.mobile, "course": s.course.code, "time_slot": s.time_slot.name,
-             "status": s.status, "admission_date": s.admission_date} for s in db.scalars(stmt)]
+    return [{"code": s.student_code, "name": s.full_name, "mobile": s.mobile, "course": s.course.code,
+             "time_slot": f"Removed (last: {s.time_slot.name})" if s.batch_removed_at else s.time_slot.name,
+             "status": STATUS_LABEL.get(s.status, s.status), "status_since": at, "admission_date": s.admission_date} for s, at in db.execute(stmt)]
 
 
 def _paid_by_student():
@@ -442,7 +458,7 @@ def admissions(db, f):
              "interested": wanted or "Undecided", "admitted": got, "changed": "Yes" if wanted_id != s.course_id else "No",
              "sub_courses": ", ".join(x.name for x in s.subtypes), "batch": slot.name, "timing": f"{fmt_time(slot.start_time)} – {fmt_time(slot.end_time)}",
              "duration": KIND_LABEL[describe(slot.start_time, slot.end_time)["kind"]], "qualification": s.education_qualification,
-             "status": s.status, "source": (ref or "").strip() or NOT_RECORDED, "confirmed_by": by or NOT_RECORDED}
+             "status": STATUS_LABEL.get(s.status, s.status), "source": (ref or "").strip() or NOT_RECORDED, "confirmed_by": by or NOT_RECORDED}
             for s, eq, wanted_id, ref, wanted, got, slot, by in db.execute(stmt)]
 
 
@@ -464,8 +480,8 @@ def admissions_by_course(db, f):
     stmt = (_admissions(f, admitted.name, n, *(func.count().filter(Student.status == s) for s in STUDENT_STATUSES),
                         func.count().filter(Enquiry.course_id.is_distinct_from(Student.course_id)))
             .join(admitted, admitted.id == Student.course_id).group_by(admitted.id, admitted.name).order_by(n.desc(), admitted.name))
-    return [{"course": c, "admissions": total, "active": a, "completed": done, "left": gone, "changed_in": moved}
-            for c, total, a, done, gone, moved in db.execute(stmt)]
+    return [{"course": c, "admissions": total, **{x.lower(): k for x, k in zip(STUDENT_STATUSES, each)}, "changed_in": moved}
+            for c, total, *each, moved in db.execute(stmt)]
 
 
 def admissions_by_batch(db, f):
@@ -498,19 +514,38 @@ def student_status(db, f):
     if f.course_id:
         stmt = stmt.where(Student.course_id == f.course_id)
     if f.time_slot_id:
-        stmt = stmt.where(Student.time_slot_id == f.time_slot_id)
+        stmt = stmt.where(Student.time_slot_id == f.time_slot_id, Student.batch_removed_at.is_(None))
     counts = defaultdict(int)
     for status, archived, k in db.execute(stmt):
         counts["Archived" if archived else status] += k
     total = sum(counts.values())
-    names = {"Active": "Active (holds a seat)", "Completed": "Completed", "Left": "Left", "Archived": "Archived (deleted history)"}
-    return [{"status": names[s], "students": counts[s], "share": round(100 * counts[s] / total, 1) if total else 0.0} for s in (*STUDENT_STATUSES, "Archived")]
+    names = STATUS_LABEL | {"Active": "Active (holds a seat)", "Archived": "Archived (deleted history)"}
+    return [{"status": names.get(s, s), "students": counts[s], "share": round(100 * counts[s] / total, 1) if total else 0.0} for s in (*STUDENT_STATUSES, "Archived")]
+
+
+def _by_status(f, *cols):
+    """Students who are not archived, counted per status now."""
+    stmt = select(*cols, func.count(), *(func.count().filter(Student.status == s) for s in STUDENT_STATUSES)).select_from(Student).where(Student.deleted_at.is_(None))
+    return stmt.where(Student.course_id == f.course_id) if f.course_id else stmt
+
+
+def lifecycle_by_course(db, f):
+    stmt = _by_status(f, Course.name).join(Course, Course.id == Student.course_id).group_by(Course.id, Course.name).order_by(Course.name)
+    return [{"course": c, "students": n, **{x.lower(): k for x, k in zip(STUDENT_STATUSES, each)}} for c, n, *each in db.execute(stmt)]
+
+
+def lifecycle_by_batch(db, f):
+    stmt = (_by_status(f, TimeSlot, Course.name).join(TimeSlot, TimeSlot.id == Student.time_slot_id).join(Course, Course.id == TimeSlot.course_id)
+            .where(Student.batch_removed_at.is_(None))
+            .group_by(TimeSlot.id, Course.id, Course.name).order_by(TimeSlot.start_time, TimeSlot.end_time, TimeSlot.name, TimeSlot.id))
+    return [{"batch": s.name, "course": c, "timing": f"{fmt_time(s.start_time)} – {fmt_time(s.end_time)}", "students": n,
+             **{x.lower(): k for x, k in zip(STUDENT_STATUSES, each)}} for s, c, n, *each in db.execute(stmt)]
 
 
 def batch_wise(db, f):
     """Every batch with its current students and free seats: slot_out() and Seats are the Batches page's own numbers."""
     seats = Seats(db)  # the same numbers as the batch screen and the admission form
-    registered = dict(db.execute(select(Student.time_slot_id, func.count()).where(Student.deleted_at.is_(None)).group_by(Student.time_slot_id)).all())
+    registered = dict(db.execute(select(Student.time_slot_id, func.count()).where(Student.deleted_at.is_(None), Student.batch_removed_at.is_(None)).group_by(Student.time_slot_id)).all())
     stmt = (select(TimeSlot).join(TimeSlot.course).where(Course.deleted_at.is_(None)).options(joinedload(TimeSlot.course), joinedload(TimeSlot.course_subtype))
             .order_by(TimeSlot.start_time, TimeSlot.end_time, TimeSlot.name))
     if f.course_id:
@@ -619,6 +654,8 @@ def _course_summary(db, f, rows):
 T, I, M, N, D, DT, PC = "text", "int", "money", "money_nosum", "date", "datetime", "pct"
 ADM_FILTERS = ("course_id", "time_slot_id", "student_status", "staff_id", "source", "q")
 CURRENT = "Current figures at the time the report is generated, not history."
+STATUS_COLS = [("active", "Active", I), ("inactive", "Inactive", I), ("completed", "Completed", I), ("dropout", "Dropout", I), ("left", "Left (legacy)", I)]
+LEFT_NOTE = "Left (legacy): students marked Left before Inactive and Dropout existed. They are counted apart and not mapped to either."
 REPORTS = {r.slug: r for r in [
     Report("admissions", "Admissions", "Admissions & batches", "Every admission in the period: enquiry course, admitted course, batch, source and who confirmed it",
            [("code", "Student ID", T), ("name", "Name", T), ("admission_date", "Admitted", D), ("enquiry", "Enquiry ID", T), ("interested", "Interested course", T),
@@ -627,9 +664,9 @@ REPORTS = {r.slug: r for r in [
             ("source", "Enquiry source", T), ("confirmed_by", "Admission confirmed by", T)], admissions, ADM_FILTERS, perm="students.view",
            summary=_admission_summary, note="Dated by admission date. Interested course is the enquiry's, never changed; Admitted course is the student's."),
     Report("admissions-course", "Course-wise admissions", "Admissions & batches", "Admissions in the period per admitted course, with today's status",
-           [("course", "Admitted course", T), ("admissions", "Admissions", I), ("active", "Active now", I), ("completed", "Completed now", I),
-            ("left", "Left now", I), ("changed_in", "Enquiry was for another course", I)], admissions_by_course, ADM_FILTERS, perm="students.view",
-           summary=_count_summary("admissions", "Admissions"), note="Uses the course the student was admitted to. Status columns show each student's status today."),
+           [("course", "Admitted course", T), ("admissions", "Admissions", I), *((k, f"{label} now", kind) for k, label, kind in STATUS_COLS),
+            ("changed_in", "Enquiry was for another course", I)], admissions_by_course, ADM_FILTERS, perm="students.view",
+           summary=_count_summary("admissions", "Admissions"), note="Uses the course the student was admitted to. Status columns show each student's status today. " + LEFT_NOTE),
     Report("admissions-batch", "Batch-wise admissions", "Admissions & batches", "Admissions in the period per batch, next to the batch's students now",
            [("batch", "Batch", T), ("course", "Course", T), ("timing", "Timing", T), ("duration", "Duration", T), ("admissions", "Admissions in period", I),
             ("seat_holders_now", "Active students now", I)], admissions_by_batch, ADM_FILTERS, perm="students.view",
@@ -648,14 +685,21 @@ REPORTS = {r.slug: r for r in [
     Report("student-status", "Student status", "Admissions & batches", "Students by their status now",
            [("status", "Status", T), ("students", "Students", I), ("share", "Share", PC)], student_status, ("course_id", "time_slot_id"), dated=False,
            perm="students.view", summary=_count_summary("students", "Students"),
-           note="IMS has the statuses Active, Completed and Left. Inactive and Dropout are not separate statuses. Paying fees never changes a status."),
+           note="Only Active students hold a seat. Paying fees, or the end of a course, never changes a status. " + LEFT_NOTE),
+    Report("lifecycle-course", "Course-wise student status", "Admissions & batches", "Students of each course by their status now",
+           [("course", "Course", T), ("students", "Students", I), *STATUS_COLS], lifecycle_by_course, ("course_id",), dated=False, perm="students.view",
+           summary=_count_summary("students", "Students"), note="Archived students are not counted. " + LEFT_NOTE + " " + CURRENT),
+    Report("lifecycle-batch", "Batch-wise student status", "Admissions & batches", "Students of each batch by their status now",
+           [("batch", "Batch", T), ("course", "Course", T), ("timing", "Timing", T), ("students", "Students", I), *STATUS_COLS], lifecycle_by_batch, ("course_id",),
+           dated=False, perm="students.view", summary=_count_summary("students", "Students"),
+           note="Only the Active students hold a seat. Archived students and students removed from the batch are not counted. " + LEFT_NOTE + " " + CURRENT),
     Report("batch-wise", "Batch report", "Admissions & batches", "Every batch: timing, students, capacity and free seats now",
            [("time_slot", "Batch", T), ("course", "Course", T), ("timing", "Timing", T), ("duration", "Duration", T), ("part", "Time of day", T),
             ("days", "Days", T), ("faculty", "Faculty", T), ("active", "State", T), ("registered", "Registered students", I),
             ("assigned", "Holding a seat", I), ("capacity", "Batch capacity", I), ("seats_left", "Free seats", I), ("computers", "Computer capacity", T),
             ("seat_status", "Seats", T)], batch_wise, ("course_id", "kind", "part", "batch_state", "seats_state", "q"), dated=False, summary=_batch_summary,
            note="Free seats are the fewest left in any hour of the batch, within its own capacity, counting every course and day. Registered: all students "
-                "of the batch who are not archived; holding a seat: the Active ones. " + CURRENT),
+                "of the batch who are not archived or removed from it; holding a seat: the Active ones. " + CURRENT),
     Report("computer-utilization", "Computer utilization by hour", "Admissions & batches", "The 14 hours, 8 AM to 10 PM: computers, students and free computers now",
            [("hour", "Hour", T), ("computers", "Computers", I), ("single", "Single-hour students", I), ("double", "Double-hour students", I),
             ("other", "Other timings", I), ("occupied", "Occupied", I), ("available", "Available", I), ("utilization", "Utilization", PC),
@@ -671,7 +715,9 @@ REPORTS = {r.slug: r for r in [
                 "Admissions are dated by admission date and counted under the admitted course. The two need not match. No fee figures."),
     Report("student-list", "Student list", "Students & fees", "All students with course, time slot and status",
            [("code", "Student ID", T), ("name", "Name", T), ("mobile", "Mobile", T), ("course", "Course", T), ("time_slot", "Batch / Time slot", T),
-            ("status", "Status", T), ("admission_date", "Admitted", D)], student_list, ("course_id", "time_slot_id", "student_status", "q"), dated=False),
+            ("status", "Status", T), ("status_since", "Status changed on", DT), ("admission_date", "Admitted", D)], student_list,
+           ("course_id", "time_slot_id", "student_status", "student_state", "admitted_from", "admitted_to", "q"), dated=False,
+           note="Status changed on is empty when the status never changed since the admission. " + LEFT_NOTE),
     Report("course-wise", "Course-wise students", "Students & fees", "Enrolment and fee totals per course",
            [("course", "Course", T), ("code", "Code", T), ("active", "Active", I), ("total", "Total", I), ("net_fees", "Net fees", M),
             ("collected", "Collected", M), ("balance", "Balance", M)], course_wise, dated=False),
@@ -825,7 +871,8 @@ def _meta(r: Report) -> dict:
 
 class ReportQuery:
     def __init__(self, date_from: date | None = None, date_to: date | None = None, course_id: int | None = None, time_slot_id: int | None = None,
-                 student_status: Literal["Active", "Completed", "Left"] | None = None,
+                 student_status: StudentStatus | None = None, student_state: Literal["active", "inactive"] | None = None,
+                 admitted_from: date | None = None, admitted_to: date | None = None,
                  fee_status: Literal["Overdue", "Due Today", "Due Tomorrow", "On Track"] | None = None, staff_id: int | None = None,
                  service_id: int | None = None, service_category_id: int | None = None, expense_category_id: int | None = None,
                  job_status: Literal["Pending", "In Process", "On Hold"] | None = None,
@@ -836,7 +883,8 @@ class ReportQuery:
                  dir: Literal["asc", "desc"] = "asc"):
         self.date_from, self.date_to = date_from, date_to
         self.sort, self.dir = sort, dir
-        self.kw = dict(course_id=course_id, time_slot_id=time_slot_id, student_status=student_status, fee_status=fee_status, staff_id=staff_id,
+        self.kw = dict(course_id=course_id, time_slot_id=time_slot_id, student_status=student_status, student_state=student_state,
+                       admitted_from=admitted_from, admitted_to=admitted_to, fee_status=fee_status, staff_id=staff_id,
                        service_id=service_id, service_category_id=service_category_id, expense_category_id=expense_category_id,
                        job_status=job_status, payment_mode=payment_mode, q=(q or "").strip() or None, source=(source or "").strip() or None,
                        kind=kind, part=part, batch_state=batch_state, seats_state=seats_state)

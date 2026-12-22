@@ -98,7 +98,7 @@ def test_admission_without_guardian_or_email_keeps_the_enquiry_data(admin, cours
     assert (s["title"], s["parent_mobile"], s["education_qualification"], s["reference"]) == ("Mr.", "9822000001", "HSC (Science)", "Friends")
     assert s["whatsapp_number"] == s["mobile"] == "9876543210" and s["admission_date"] == today().isoformat() and s["photo_version"] is None
     p = ok(admin.get(f"/students/{s['code']}/profile"))
-    assert p["enquiry"] == {"code": code, "course": course["name"]}
+    assert (p["enquiry"]["code"], p["enquiry"]["course"]) == (code, course["name"])
     receipt = p["receipts"][0]["receipt_no"]
     assert ok(admin.get(f"/receipts/{receipt}"))["snapshot"]["student"]["guardian"] is None
 
@@ -559,7 +559,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
             # Module 04 adds its own table afterwards; test_academics_module_04.py checks the complete schema
-            assert [p for p in drift(eng) if "seat_limits" not in p] == []
+            assert [p for p in drift(eng) if "seat_limits" not in p and "batch_removed_at" not in p] == []
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

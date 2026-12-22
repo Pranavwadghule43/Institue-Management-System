@@ -26,9 +26,9 @@ def test_d2_01_batch_change_is_validated_and_audited(admin, course, student):
     ok(admin.post(f"/students/{code}/change-time-slot", json={"time_slot_id": evening["id"], "reason": "Prefers evening"}))
     hist = ok(admin.get(f"/students/{code}/time-slot-history"))
     assert hist[0]["to"] == "DCA Evening" and hist[0]["by"]["name"] == "Rakesh Verma" and hist[0]["at"]
-    assert admin.post(f"/students/{code}/mark-left", json={"reason": "x"}).status_code == 422  # reason required
-    ok(admin.post(f"/students/{code}/mark-left", json={"reason": "Moved to another city"}))
-    assert ok(admin.get(f"/students/{code}"))["status"] == "Left"
+    assert admin.post(f"/students/{code}/status", json={"status": "Dropout", "reason": "x"}).status_code == 422  # reason required
+    ok(admin.post(f"/students/{code}/status", json={"status": "Dropout", "reason": "Moved to another city"}))
+    assert ok(admin.get(f"/students/{code}"))["status"] == "Dropout"  # Module 06: was Left
     actions = {a["action"] for a in ok(admin.get("/audit", params={"q": code}))["items"]}
     assert {"STUDENT_TIME_SLOT_CHANGED", "STUDENT_STATUS_CHANGED"} <= actions
 

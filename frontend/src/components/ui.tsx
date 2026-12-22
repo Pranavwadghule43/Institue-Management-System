@@ -145,7 +145,7 @@ export function InstBadge({ s }: { s: InstState }) {
 }
 
 export const StatusDot = ({ s }: { s: string }) => {
-  const tone: Tone = s === 'Active' || s === 'Running' || s === 'Success' ? 'success' : s === 'Completed' ? 'primary' : s === 'Upcoming' || s === 'Locked' ? 'warning' : s === 'Left' || s === 'Disabled' || s === 'Failed' ? 'danger' : 'neutral';
+  const tone: Tone = s === 'Active' || s === 'Running' || s === 'Success' ? 'success' : s === 'Completed' ? 'primary' : s === 'Upcoming' || s === 'Locked' || s === 'Inactive' ? 'warning' : s === 'Dropout' || s === 'Left (legacy)' || s === 'Disabled' || s === 'Failed' ? 'danger' : 'neutral';
   return (
     <Badge tone={tone} dot>
       {s}

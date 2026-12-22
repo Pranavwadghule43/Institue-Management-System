@@ -11,7 +11,8 @@ seat_limits rows with a course_id are not used (course pools were not approved);
 An hour without a number has its computer capacity "not set": only the batch capacity counts there, and the screens say so.
 
 Who holds a seat: every student with status Active who is not archived, whatever is paid and whatever the batch's days,
-dates or active flag. Completed, Left and archived students hold none.
+dates or active flag. Inactive, Completed, Dropout, Left and archived students hold none; a return to Active takes a seat again
+(take_seat, routers/students.py).
 """
 import re
 from datetime import time

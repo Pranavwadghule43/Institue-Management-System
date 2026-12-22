@@ -202,9 +202,9 @@ def test_admission_groupings(admin, mixed):
 
 
 def test_student_status_counts_the_existing_statuses_only(admin, mixed):
-    ok(admin.post(f"/students/{mixed['stay']}/mark-completed", json={}))
+    ok(admin.post(f"/students/{mixed['stay']}/mark-completed", json={"reason": "Course finished"}))
     rows = {r["status"]: r["students"] for r in rep(admin, "student-status")["items"]}
-    assert rows == {"Active (holds a seat)": 2, "Completed": 1, "Left": 0, "Archived (deleted history)": 1}
+    assert rows == {"Active (holds a seat)": 2, "Inactive": 0, "Completed": 1, "Dropout": 0, "Left (legacy)": 0, "Archived (deleted history)": 1}
 
 
 def test_admission_dates_include_the_whole_day(admin, mixed):

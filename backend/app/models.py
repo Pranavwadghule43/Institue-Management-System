@@ -393,7 +393,9 @@ class Student(Base):
         CheckConstraint("net_fee = agreed_fee - discount", name="students_check1"),
         CheckConstraint("discount >= 0", name="students_discount_check"),
         CheckConstraint("net_fee >= 0", name="students_net_fee_check"),
-        CheckConstraint("status IN ('Active', 'Completed', 'Left')", name="students_status_check"),
+        # Module 06 (Dec 2026), sql/2026-12-22_student_lifecycle_module_06.sql. 'Left' is legacy: kept as it is, no longer set.
+        CheckConstraint("status IN ('Active', 'Inactive', 'Completed', 'Dropout', 'Left')", name="students_status_check"),
+        CheckConstraint("batch_removed_at IS NULL OR status <> 'Active'", name="students_batch_removed_check"),
         CheckConstraint("title IS NULL OR title IN ('Mr.', 'Mrs.', 'Miss')", name="students_title_check"),  # Module 03
         Index("idx_students_course_slot", "course_id", "time_slot_id"),
         Index("idx_students_mobile", "mobile"),
@@ -430,6 +432,8 @@ class Student(Base):
     created_at: Mapped[datetime] = created()
     updated_at: Mapped[datetime] = updated()
     deleted_at: Mapped[datetime | None] = ts()
+    # Module 06: taken out of the batch. time_slot_id then is the LAST batch, which receipts and admission reports still need.
+    batch_removed_at: Mapped[datetime | None] = ts()
 
     course: Mapped[Course] = relationship()
     subtype: Mapped[CourseSubtype | None] = relationship()  # first chosen; kept in step for older readers

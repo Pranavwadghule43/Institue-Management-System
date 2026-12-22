@@ -1,36 +1,40 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Archive, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Clock, FileText, IndianRupee, MessageCircle, Pencil, Phone, Printer, ReceiptText, UserX,
+  Archive, BookOpen, CalendarClock, CalendarDays, Clock, History, FileText, IndianRupee, MessageCircle, Pencil, Phone, Printer, ReceiptText, UserCog, UserMinus, UserX,
 } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import {
   Badge, Confirm, Drawer, Empty, FeeStateBadge, Field, InstBadge, LoadError, Menu, PageHeader, Panel, Progress, SkeletonRows, StatusDot, Tabs,
 } from '../../components/ui';
 import { ApiError, api, useQuery, write } from '../../api/client';
-import type { FeeSummary, Payment, Ref, Student, TimeSlot } from '../../api/types';
+import type { FeeSummary, Payment, Ref, StatusEvent, Student, TimeSlot } from '../../api/types';
 import { date, dateTime, iso, money, n, relDays, toDate, toPaise } from '../../lib/format';
 import { feeReminderText, waLink } from '../../lib/whatsapp';
 import NotFound from '../NotFound';
 import { PlanEditor, planError, type PlanRow } from '../../components/PlanEditor';
+import { LifecycleDialog } from '../../components/LifecycleDialog';
 import { SubtypeChecks } from '../../components/SubtypeChecks';
 import { eligibleTimeSlots } from '../../lib/schedule';
 import { BatchOptions } from '../../components/BatchOptions';
 import { PhotoPicker, StudentPhoto, useStudentPhoto, type PickedPhoto } from '../../components/StudentPhoto';
 import { EDUCATION_OPTIONS, OTHER, TITLES, joinOption, optionLabel, splitOption, type Gender, type Title } from '../../lib/enquiry';
 import { studentErrors, withGender, withTitle, type StudentFields } from '../../lib/admission';
+import { canChangeBatch, canRemoveFromBatch, nextStatuses, statusLabel } from '../../lib/lifecycle';
 import { cleanName, normalizeMobile } from '../../lib/validation';
 
-type Tab = 'overview' | 'fees' | 'receipts' | 'activity';
-interface Activity { at: string; type: string; title: string; by: Ref | null; ref?: string | null; note?: string | null; action?: string }
-interface Profile { student: Student; enquiry: { code: string; course: string | null }; fees: FeeSummary | null; payments: Payment[]; receipts: { receipt_no: string; issued_at: string; amount: string }[]; last_reminded_at: string | null; activity: Activity[] }
+type Tab = 'overview' | 'fees' | 'receipts' | 'lifecycle' | 'activity';
+interface Activity { at: string; type: string; title: string; by: Ref | null; ref?: string | null; note?: string | null; action?: string; changes?: { field: string; from: unknown; to: unknown }[] }
+interface Profile { student: Student; enquiry: { code: string; course: string | null; date: string }; created: { at: string; by: Ref | null };
+  last_change: { at: string; by: Ref | null; what: string } | null; holds_seat: boolean; status_history: StatusEvent[]; status_since: string | null;
+  fees: FeeSummary | null; payments: Payment[]; receipts: { receipt_no: string; issued_at: string; amount: string }[]; last_reminded_at: string | null; activity: Activity[] }
 
 export default function StudentProfile() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
-  const { can } = useApp();
+  const { can, role } = useApp();
   const [tab, setTab] = useState<Tab>('overview');
-  const [dialog, setDialog] = useState<'' | 'edit' | 'slot' | 'left' | 'completed' | 'archive' | 'plan'>(params.get('edit') ? 'edit' : '');
+  const [dialog, setDialog] = useState<'' | 'edit' | 'slot' | 'unbatch' | 'status' | 'archive' | 'plan'>(params.get('edit') ? 'edit' : '');
   const { data, error, loading } = useQuery<Profile>(`/students/${id}/profile`);
   if (error?.status === 404) return <NotFound what="student" />;
   if (error) return <LoadError error={error} />;
@@ -43,6 +47,7 @@ export default function StudentProfile() {
     if (params.get('edit')) setParams({});
   };
   const editable = !s.archived;
+  const canChangeStatus = can('students.edit') && editable && nextStatuses(s.status, role === 'Admin').length > 0;
 
   return (
     <>
@@ -54,13 +59,13 @@ export default function StudentProfile() {
           <StudentPhoto code={s.code} name={s.full_name} version={s.photo_version} />
           <div className="profile-head__meta">
             <h1>
-              {s.title && `${s.title} `}{s.full_name} <StatusDot s={s.status} /> {fees && <FeeStateBadge s={fees.fee_state} />}
+              {s.title && `${s.title} `}{s.full_name} <StatusDot s={statusLabel(s.status)} /> {fees && <FeeStateBadge s={fees.fee_state} />}
             </h1>
             <div className="profile-head__facts">
               <span className="id">{s.code}</span>
               <span><Phone /> {s.mobile}</span>
-              <span><BookOpen /> {s.course.code} · {s.time_slot.name}</span>
-              <span><Clock /> {s.time_slot.timing}</span>
+              <span><BookOpen /> {s.course.code} · {s.batch_removed_at ? 'Not in a batch' : s.time_slot.name}</span>
+              {!s.batch_removed_at && <span><Clock /> {s.time_slot.timing}</span>}
               <span><CalendarDays /> Admitted {date(s.admission_date)}</span>
             </div>
           </div>
@@ -81,25 +86,24 @@ export default function StudentProfile() {
               </button>
             )}
             <Menu>
-              {can('students.edit') && editable && (
+              {canChangeStatus && (
+                <button className="menu__item" onClick={() => setDialog('status')}>
+                  <UserCog /> Change status
+                </button>
+              )}
+              {can('students.edit') && editable && canChangeBatch(s.status) && (
                 <button className="menu__item" onClick={() => setDialog('slot')}>
-                  <BookOpen /> Change batch
+                  <BookOpen /> {s.batch_removed_at ? 'Put into a batch' : 'Change batch'}
+                </button>
+              )}
+              {can('students.edit') && editable && canRemoveFromBatch(s.status, s.batch_removed_at) && (
+                <button className="menu__item" onClick={() => setDialog('unbatch')}>
+                  <UserMinus /> Remove from batch
                 </button>
               )}
               <button className="menu__item" onClick={() => window.print()}>
                 <Printer /> Print profile
               </button>
-              {can('students.edit') && editable && s.status === 'Active' && (
-                <>
-                  <div className="menu__sep" />
-                  <button className="menu__item" onClick={() => setDialog('completed')}>
-                    <CheckCircle2 /> Mark completed
-                  </button>
-                  <button className="menu__item danger" onClick={() => setDialog('left')}>
-                    <UserX /> Mark as left
-                  </button>
-                </>
-              )}
               {can('students.delete') && editable && (
                 <button className="menu__item danger" onClick={() => setDialog('archive')}>
                   <Archive /> Archive student
@@ -152,6 +156,7 @@ export default function StudentProfile() {
             tabs={[
               { value: 'overview', label: 'Overview' },
               ...(fees ? [{ value: 'fees' as Tab, label: 'Fees & payments', count: data.payments.length }, { value: 'receipts' as Tab, label: 'Receipts', count: data.receipts.length }] : []),
+              { value: 'lifecycle', label: 'Lifecycle', count: data.status_history.length },
               { value: 'activity', label: 'Activity' },
             ]}
           />
@@ -165,6 +170,8 @@ export default function StudentProfile() {
                   {s.guardian_name && <><dt>Father / guardian</dt><dd>{s.guardian_name}</dd></>}
                   <dt>Date of birth</dt>
                   <dd>{date(s.dob)}</dd>
+                  <dt>Title</dt>
+                  <dd>{s.title ?? '—'}</dd>
                   <dt>Gender</dt>
                   <dd>{s.gender ?? '—'}</dd>
                   <dt>Student mobile</dt>
@@ -182,14 +189,16 @@ export default function StudentProfile() {
               </Panel>
               <Panel title="Enrolment">
                 <dl className="kv-list">
-                  <dt>Course</dt>
+                  <dt>Status</dt>
+                  <dd>{statusLabel(s.status)}{data.status_since && ` since ${date(data.status_since)}`} <span className="muted">· {data.holds_seat ? 'holds a seat' : 'holds no seat'}</span></dd>
+                  <dt>Enquiry</dt>
+                  <dd><span className="id">{data.enquiry.code}</span> · {date(data.enquiry.date)}</dd>
+                  <dt>Interested course</dt>
+                  <dd>{data.enquiry.course ?? 'Undecided'}</dd>
+                  <dt>Admitted course</dt>
                   <dd>{s.course.name}</dd>
-                  {data.enquiry.course !== s.course.name && (
-                    <>
-                      <dt>Asked for in enquiry</dt>
-                      <dd>{data.enquiry.course ?? 'Undecided'} <span className="id">{data.enquiry.code}</span></dd>
-                    </>
-                  )}
+                  <dt>Admission date</dt>
+                  <dd>{date(s.admission_date)}</dd>
                   {s.course_subtypes?.length > 0 && (
                     <>
                       <dt>{s.course_subtypes.length === 1 ? 'Sub-type' : 'Sub-types'}</dt>
@@ -198,16 +207,25 @@ export default function StudentProfile() {
                   )}
                   <dt>Duration</dt>
                   <dd>{s.course.duration_months ? `${s.course.duration_months} months` : '—'}</dd>
-                  <dt>Batch</dt>
+                  {s.batch_removed_at && <><dt>Removed from batch</dt><dd>{dateTime(s.batch_removed_at)}</dd></>}
+                  <dt>{s.batch_removed_at ? 'Last batch' : 'Batch'}</dt>
                   <dd>{s.time_slot.name}</dd>
                   <dt>Timing</dt>
                   <dd>{s.time_slot.timing} · {s.time_slot.days}</dd>
                   <dt>Faculty</dt>
                   <dd>{s.time_slot.faculty ?? '—'}</dd>
-                  <dt>Agreed fee</dt>
-                  <dd className="num">{money(s.agreed_fee)}</dd>
-                  <dt>Discount</dt>
-                  <dd className="num">{money(s.discount)}</dd>
+                  {s.agreed_fee !== null && s.discount !== null && (
+                    <>
+                      <dt>Agreed fee</dt>
+                      <dd className="num">{money(s.agreed_fee)}</dd>
+                      <dt>Discount</dt>
+                      <dd className="num">{money(s.discount)}</dd>
+                    </>
+                  )}
+                  <dt>Created</dt>
+                  <dd>{dateTime(data.created.at)} · {data.created.by?.name ?? 'Not recorded'}</dd>
+                  <dt>Last updated</dt>
+                  <dd>{data.last_change ? `${dateTime(data.last_change.at)} · ${data.last_change.by?.name ?? 'Not recorded'}` : dateTime(s.updated_at)}</dd>
                 </dl>
               </Panel>
             </div>
@@ -274,6 +292,36 @@ export default function StudentProfile() {
             <Empty icon={<FileText />} title="No receipts yet" body="Receipts appear here after the first fee payment." />
           ))}
 
+        {tab === 'lifecycle' && (
+          <>
+            {s.status === 'Left' && (
+              <div className="callout warning" style={{ margin: 16 }}>
+                <History /> <span>Left is a status from before Inactive and Dropout existed. It is never changed automatically. The Admin can correct this student with a reason.</span>
+              </div>
+            )}
+            {data.status_history.length ? (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>Date & time</th><th>From</th><th>To</th><th>Reason</th><th>Changed by</th></tr></thead>
+                  <tbody>
+                    {data.status_history.map((h, i) => (
+                      <tr key={i}>
+                        <td>{dateTime(h.at)}</td>
+                        <td>{statusLabel(h.from ?? '—')}</td>
+                        <td><StatusDot s={statusLabel(h.to ?? '—')} />{h.kind !== 'change' && <div className="muted" style={{ fontSize: 12 }}>{h.kind === 'restore' ? 'Restored' : 'Correction'}</div>}</td>
+                        <td style={{ whiteSpace: 'normal' }}>{h.reason ?? <span className="muted">Not recorded</span>}</td>
+                        <td>{h.by?.name ?? 'Not recorded'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty icon={<History />} title="No status changes" body={s.status === 'Active' ? `Active since the admission on ${date(s.admission_date)}.` : `${statusLabel(s.status)}. When and why was not recorded.`} />
+            )}
+          </>
+        )}
+
         {tab === 'activity' && (
           <div className="panel__body">
             <div className="timeline">
@@ -284,6 +332,7 @@ export default function StudentProfile() {
                   </span>
                   <div className="tl-item__title">{a.title}</div>
                   <div className="tl-item__meta">{dateTime(a.at)}{a.by && ` · by ${a.by.name}`}{a.ref && ` · ${a.ref}`}</div>
+                  {a.changes?.map((c) => <div className="tl-item__meta" key={c.field}>{c.field}: {String(c.from ?? '—')} → {String(c.to ?? '—')}</div>)}
                   {a.note && <div className="tl-item__note">{a.note}</div>}
                 </div>
               ))}
@@ -301,14 +350,24 @@ export default function StudentProfile() {
       <ChangeSlot open={dialog === 'slot'} s={s} onClose={closeDialog} />
       {fees && <EditPlan open={dialog === 'plan'} s={s} fees={fees} onClose={closeDialog} />}
       <ReasonDialog
-        open={dialog === 'left' || dialog === 'completed' || dialog === 'archive'}
+        open={dialog === 'archive'}
         onClose={closeDialog}
-        title={dialog === 'archive' ? `Archive ${s.full_name}?` : `Mark ${s.full_name} as ${dialog === 'left' ? 'left' : 'completed'}?`}
-        body={dialog === 'archive' ? 'The student moves to Deleted History. Payments and receipts are kept.' : 'The change is recorded in the activity history.'}
-        required={dialog !== 'completed'}
-        confirmLabel={dialog === 'archive' ? 'Archive student' : dialog === 'left' ? 'Mark as left' : 'Mark completed'}
-        run={(reason) => api(`/students/${s.code}/${dialog === 'archive' ? 'archive' : dialog === 'left' ? 'mark-left' : 'mark-completed'}`, { method: 'POST', body: { reason: reason || null } })}
+        title={`Archive ${s.full_name}?`}
+        body="The student moves to Deleted History. Payments and receipts are kept."
+        required
+        confirmLabel="Archive student"
+        run={(reason) => api(`/students/${s.code}/archive`, { method: 'POST', body: { reason } })}
       />
+      <ReasonDialog
+        open={dialog === 'unbatch'}
+        onClose={closeDialog}
+        title={`Remove ${s.full_name} from the batch?`}
+        body={`The student leaves ${s.time_slot.name}. The profile, payments, receipts and history are kept.`}
+        required
+        confirmLabel="Remove from batch"
+        run={(reason) => api(`/students/${s.code}/remove-from-batch`, { method: 'POST', body: { reason } })}
+      />
+      <LifecycleDialog open={dialog === 'status'} s={s} onClose={closeDialog} />
     </>
   );
 }
@@ -489,7 +548,7 @@ function ChangeSlot({ open, s, onClose }: { open: boolean; s: Student; onClose: 
   const [busy, setBusy] = useState(false);
   const { data: slots, error, loading, reload } = useQuery<TimeSlot[]>(open ? '/time-slots' : null, { course_id: s.course.id, active: true, include_completed: false });
   const subtypeIds = s.course_subtypes.length ? s.course_subtypes.map((subtype) => subtype.id) : s.course_subtype ? [s.course_subtype.id] : [];
-  const eligible = eligibleTimeSlots(slots, s.course.id, subtypeIds)?.filter((option) => option.id !== s.time_slot.id);
+  const eligible = eligibleTimeSlots(slots, s.course.id, subtypeIds)?.filter((option) => s.batch_removed_at || option.id !== s.time_slot.id);
   const selected = eligible?.some((option) => String(option.id) === slot && !option.is_full) ?? false;
   useEffect(() => {
     setSlot('');
@@ -509,7 +568,7 @@ function ChangeSlot({ open, s, onClose }: { open: boolean; s: Student; onClose: 
     }
   };
   return (
-    <Drawer open={open} onClose={onClose} title="Change batch" sub={`Currently ${s.time_slot.name} · ${s.time_slot.timing}`}
+    <Drawer open={open} onClose={onClose} title={s.batch_removed_at ? 'Put into a batch' : 'Change batch'} sub={`${s.batch_removed_at ? 'Last' : 'Currently'} ${s.time_slot.name} · ${s.time_slot.timing}`}
       foot={<><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy || !selected || !!error} onClick={save}>{busy && <span className="spinner" />}Move student</button></>}>
       <div className="stack">
         <Field label="New batch" required htmlFor="cs-slot" hint={error ?

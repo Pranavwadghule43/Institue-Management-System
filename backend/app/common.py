@@ -117,6 +117,11 @@ def _typed_other(v):
 # Education qualification: one of EDUCATION_OPTIONS or typed text. Shared by enquiries (Module 01) and students (Module 03).
 OptQualification = Annotated[OptOptionText(200), AfterValidator(_typed_other)]
 Title = Literal["Mr.", "Mrs.", "Miss"]
+# Module 06: the student lifecycle. "Left" is a legacy status: shown and filtered, never set, never
+# mapped automatically; only the Admin can correct it, one student at a time and with a reason.
+StudentStatus = Literal["Active", "Inactive", "Completed", "Dropout", "Left"]
+STUDENT_STATUSES: tuple[str, ...] = ("Active", "Inactive", "Completed", "Dropout", "Left")
+STATUS_LABEL = {"Left": "Left (legacy)"}
 GENDER_BY_TITLE = {"Mr.": "Male", "Mrs.": "Female", "Miss": "Female"}
 
 Mobile = Annotated[str, BeforeValidator(_mobile)]

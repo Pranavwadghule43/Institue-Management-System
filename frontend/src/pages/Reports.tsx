@@ -15,6 +15,7 @@ import { SOURCE_OPTIONS } from '../lib/enquiry';
 import { PAY_MODES } from '../lib/payModes';
 import { count, date, iso } from '../lib/format';
 import NotFound from './NotFound';
+import { STATUSES, statusLabel } from '../lib/lifecycle';
 
 interface Col { key: string; label: string; type: ColType }
 interface ReportMeta { slug: string; name: string; group: string; description: string; note: string | null; columns: Col[]; filters: string[]; exports: string[] }
@@ -110,7 +111,7 @@ const KEYS = ['date_from', 'date_to', 'course_id', 'time_slot_id', 'student_stat
   'payment_mode', 'fee_status', 'job_status', 'q'] as const;
 type Key = (typeof KEYS)[number];
 const CHOICES: Partial<Record<Key, [string, [string, string][]]>> = {
-  student_status: ['All statuses', [['Active', 'Active'], ['Completed', 'Completed'], ['Left', 'Left']]],
+  student_status: ['All statuses', STATUSES.map((s): [string, string] => [s, statusLabel(s)])],
   source: ['All sources', [...SOURCE_OPTIONS.map((s): [string, string] => [s, s]), ['Other', 'Any typed source'], ['Not recorded', 'Not recorded']]],
   kind: ['Any duration', [['single', 'Single hour'], ['double', 'Double hour'], ['custom', 'Other timing']]],
   part: ['Any time of day', [['Morning', 'Morning'], ['Afternoon', 'Afternoon'], ['Evening', 'Evening'], ['Night', 'Night']]],

@@ -103,9 +103,9 @@ def test_student_edit_status_archive_and_change_slot(admin, course, student, mak
     assert moved["time_slot"]["name"] == "DCA Evening"
     hist = ok(admin.get(f"/students/{code}/time-slot-history"))
     assert hist[0]["from"] == "DCA Morning A" and hist[0]["to"] == "DCA Evening"
-    assert admin.post(f"/students/{code}/mark-left", json={"reason": "no"}).status_code == 422
-    assert ok(admin.post(f"/students/{code}/mark-left", json={"reason": "Moved to another city"}))["status"] == "Left"
-    assert admin.post(f"/students/{code}/mark-completed", json={}).status_code == 409
+    assert admin.post(f"/students/{code}/status", json={"status": "Dropout", "reason": "no"}).status_code == 422
+    assert ok(admin.post(f"/students/{code}/status", json={"status": "Dropout", "reason": "Moved to another city"}))["status"] == "Dropout"  # Module 06: was Left
+    assert admin.post(f"/students/{code}/mark-left", json={"reason": "Moved to another city"}).status_code == 409
     viewer = make_staff(["students.view"])
     assert viewer.post(f"/students/{code}/archive", json={"reason": "Duplicate record"}).status_code == 403
     ok(admin.post(f"/students/{code}/archive", json={"reason": "Duplicate record"}))

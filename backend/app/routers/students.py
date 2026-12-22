@@ -1,7 +1,9 @@
 """Admission (enquiry -> student), student list/profile, edit, status, archive, change time slot.
 25 Nov 2026: Aadhaar removed (no longer collected, shown, searched or revealed).
 Module 03 (Dec 2026): guardian name and email are no longer asked for; title, parent number and qualification come from the
-enquiry; the course can be changed at admission (the enquiry keeps the course asked for); optional photo."""
+enquiry; the course can be changed at admission (the enquiry keeps the course asked for); optional photo.
+Module 06 (Dec 2026): lifecycle Active / Inactive / Completed / Dropout. Its history is the append-only audit log
+(STUDENT_STATUS_CHANGED: old and new status, reason, person, time), so changes made before Module 06 are in it too."""
 import re
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
@@ -10,13 +12,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Header, UploadFile
 from fastapi.responses import Response
 from pydantic import Field, model_validator
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from .. import student_photo
 from ..common import (
-    GENDER_BY_TITLE, ZERO, In, Mobile, Money, OptEmail, OptMobile, OptQualification, OptStr, OptText, Paging, PayMode, PersonName, Reason, Str, Title,
-    add_months_clamped, apply_changes, audit, like, money, next_code, now, paginate,
+    GENDER_BY_TITLE, STUDENT_STATUSES, ZERO, In, Mobile, Money, OptEmail, OptMobile, OptQualification, OptStr, OptText, Paging, PayMode, PersonName, Reason, Str, StudentStatus, Title,
+    add_months_clamped, apply_changes, audit, like, local_date, money, next_code, now, paginate,
     paging, today, user_names, user_ref,
 )
 from ..db import get_db
@@ -28,8 +30,8 @@ from ..models import (
     StudentTimeSlotHistory, TimeSlot,
 )
 from ..ratelimit import limited
-from ..seats import take_seat
-from ..security import CurrentUser, require
+from ..seats import Seats, take_seat
+from ..security import CurrentUser, require, require_admin
 from .academics import fmt_time, get_course, slot_status
 from .fees import payment_out, receipt_out, record_payment
 
@@ -165,13 +167,18 @@ def admission_fee(course: Course, chosen: list[CourseSubtype]) -> Decimal:
     return sum(priced.values(), ZERO) if priced else course.fee
 
 
-def duplicate_admissions(db: Session, mobile: str, course_id: int) -> list[dict]:
-    """QA-08: existing admissions with the same (normalized) mobile in the same course. A transaction-scoped advisory lock on
+PAUSED = ("Inactive", "Dropout")  # Module 06: no new admission or batch without the Admin
+
+
+def duplicate_admissions(db: Session, mobile: str, course_id: int, dob: date) -> list[dict]:
+    """QA-08: existing admissions with the same (normalized) mobile in the same course; Module 06: also an Inactive or Dropout
+    student of any course with the same mobile and date of birth (the same person, not a sibling). A transaction-scoped advisory lock on
     (mobile, course) makes two admissions from different enquiries see each other, so concurrent requests behave like
     one-after-the-other: the second one gets the warning. No uniqueness constraint: siblings may share a parent's number."""
     db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"ims-admission:{mobile}:{course_id}", 0))))
     rows = db.execute(select(Student.student_code, Student.full_name, Student.admission_date, Student.status)
-                      .where(Student.mobile == mobile, Student.course_id == course_id, Student.deleted_at.is_(None))
+                      .where(Student.mobile == mobile, Student.deleted_at.is_(None),
+                             or_(Student.course_id == course_id, and_(Student.dob == dob, Student.status.in_(PAUSED))))
                       .order_by(Student.admission_date, Student.id)).all()
     return [{"code": c, "name": n, "admission_date": d.isoformat(), "status": st} for c, n, d, st in rows]
 
@@ -242,9 +249,12 @@ def admit(db: Session, enquiry_code: str, body: AdmissionIn, user: CurrentUser, 
     if body.paid_now > 0 and body.payment_mode == "Bank" and not body.payment_reference:
         raise bad("REFERENCE_REQUIRED", "Transaction / UTR reference is required for bank transfers.", "payment_reference")
     # QA-08: checked last, so the warning only appears for an admission that is otherwise valid
-    duplicates = duplicate_admissions(db, body.mobile, body.course_id)
+    duplicates = duplicate_admissions(db, body.mobile, body.course_id, body.dob)
     if duplicates and not body.duplicate_override_reason:
+        paused = next((d for d in duplicates if d["status"] in PAUSED), None)
         raise AppError(409, "DUPLICATE_ADMISSION_WARNING",
+                       f"{paused['code']} with this mobile number is {paused['status']}. The Admin can restore that student, or confirm a new "
+                       "admission with a reason." if paused else
                        f"{len(duplicates)} student(s) with this mobile number are already admitted to this course. Siblings may share a "
                        "number: the Admin can confirm this admission with a reason.", details={"matches": duplicates})
     if duplicates and not user.is_admin:
@@ -330,9 +340,19 @@ def student_out(s: Student) -> dict:
         "course_subtypes": subtypes_out(s.subtypes),
         "time_slot": {"id": slot.id, "name": slot.name, "timing": f"{fmt_time(slot.start_time)} – {fmt_time(slot.end_time)}",
                       "days": slot.days_of_week, "faculty": slot.faculty_name},
+        "batch_removed_at": s.batch_removed_at,  # set: no longer in a batch, time_slot is the last one
         "agreed_fee": money(s.agreed_fee), "discount": money(s.discount), "net_fee": money(s.net_fee),
         "archived": s.deleted_at is not None, "created_at": s.created_at, "updated_at": s.updated_at,
     }
+
+
+def sees_fees(user: CurrentUser) -> bool:
+    return user.can("fees.view") or user.can("fees.collect")
+
+
+def student_view(s: Student, user: CurrentUser) -> dict:
+    """student_out() without the fee amounts for people who may not see fees."""
+    return student_out(s) if sees_fees(user) else student_out(s) | {"agreed_fee": None, "discount": None, "net_fee": None}
 
 
 def get_student(db: Session, code: str, lock: bool = False, archived_ok: bool = False, *, detail: bool = False) -> Student:
@@ -356,10 +376,18 @@ def search_filter(q: str):
 
 @router.get("/students")
 def list_students(q: str | None = None, course_id: int | None = None, time_slot_id: int | None = None,
-                  status: Literal["Active", "Completed", "Left"] | None = None,
+                  status: StudentStatus | None = None, state: Literal["active", "inactive"] | None = None,
+                  admitted_from: date | None = None, admitted_to: date | None = None,
                   fee_status: Literal["Fully Paid", "Overdue", "Due Today", "Due Tomorrow", "On Track", "Pending"] | None = None,
+                  sort: Literal["newest", "oldest", "name", "code"] = "newest",
                   include_archived: bool = False, p: Paging = Depends(paging), db: Session = Depends(get_db),
-                  _: CurrentUser = Depends(require("students.view"))):
+                  user: CurrentUser = Depends(require("students.view"))):
+    """state: active = status Active, inactive = every other status. Fee figures only for people who may see fees."""
+    fees = sees_fees(user)
+    if fee_status and not fees:
+        raise AppError(403, "FORBIDDEN", "You do not have permission to filter by fees.")
+    if admitted_from and admitted_to and admitted_to < admitted_from:
+        raise bad("INVALID_RANGE", "The end date can't be before the start date.", "admitted_to")
     t = today()
     f = fee_cols(t)
     stmt = f.join(select(Student, f.paid, f.balance, f.next_due, f.next_remaining, f.state)).options(
@@ -371,28 +399,66 @@ def list_students(q: str | None = None, course_id: int | None = None, time_slot_
     if course_id:
         stmt = stmt.where(Student.course_id == course_id)
     if time_slot_id:
-        stmt = stmt.where(Student.time_slot_id == time_slot_id)
+        stmt = stmt.where(Student.time_slot_id == time_slot_id, Student.batch_removed_at.is_(None))
     if status:
         stmt = stmt.where(Student.status == status)
+    if state:
+        stmt = stmt.where(Student.status == "Active" if state == "active" else Student.status != "Active")
+    if admitted_from:
+        stmt = stmt.where(Student.admission_date >= admitted_from)
+    if admitted_to:
+        stmt = stmt.where(Student.admission_date <= admitted_to)
     if fee_status:
         stmt = stmt.where(f.state != "Fully Paid" if fee_status == "Pending" else f.state == fee_status)
-    stmt = stmt.order_by(Student.created_at.desc(), Student.id.desc())
-    total, active = db.execute(select(func.count(), func.count().filter(Student.status == "Active"))
-                               .where(Student.deleted_at.is_(None))).one()
-    counts = {"total": total, "active": active}
+    # the id last: rows with equal values keep one order, so no student is skipped or repeated between pages
+    stmt = stmt.order_by(*{"newest": (Student.created_at.desc(), Student.id.desc()), "oldest": (Student.created_at, Student.id),
+                           "name": (func.lower(Student.full_name), Student.id), "code": (Student.student_code, Student.id)}[sort])
+    total, *each = db.execute(select(func.count(), *(func.count().filter(Student.status == x) for x in STUDENT_STATUSES))
+                              .where(Student.deleted_at.is_(None))).one()
+    counts = {"total": total, "active": each[0], "by_status": dict(zip(STUDENT_STATUSES, each))}
     return paginate(db, stmt, p, lambda r: {
         "code": r[0].student_code, "full_name": r[0].full_name, "guardian_name": r[0].guardian_name, "mobile": r[0].mobile,
         "whatsapp_number": r[0].whatsapp_number or r[0].mobile,
         "course": {"id": r[0].course.id, "code": r[0].course.code, "name": r[0].course.name},
-        "time_slot": {"id": r[0].time_slot.id, "name": r[0].time_slot.name}, "admission_date": r[0].admission_date, "status": r[0].status,
-        "net_fee": money(r[0].net_fee), "paid": money(r[1]), "balance": money(r[2]), "paid_pct": pct(r[1], r[0].net_fee),
-        "fee_state": r[5], "next_due": {"due_date": r[3], "amount": money(r[4])} if r[3] else None,
-        "archived": r[0].deleted_at is not None}, scalars=False, counts=counts)
+        "time_slot": {"id": r[0].time_slot.id, "name": r[0].time_slot.name}, "batch_removed_at": r[0].batch_removed_at, "admission_date": r[0].admission_date, "status": r[0].status,
+        "archived": r[0].deleted_at is not None} | ({
+            "net_fee": money(r[0].net_fee), "paid": money(r[1]), "balance": money(r[2]), "paid_pct": pct(r[1], r[0].net_fee),
+            "fee_state": r[5], "next_due": {"due_date": r[3], "amount": money(r[4])} if r[3] else None}
+            if fees else dict.fromkeys(("net_fee", "paid", "balance", "paid_pct", "fee_state", "next_due"))), scalars=False, counts=counts)
 
 
 @router.get("/students/{code}")
-def get_student_api(code: str, db: Session = Depends(get_db), _: CurrentUser = Depends(require("students.view"))):
-    return student_out(get_student(db, code, archived_ok=True, detail=True))
+def get_student_api(code: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.view"))):
+    return student_view(get_student(db, code, archived_ok=True, detail=True), user)
+
+
+# Audit actions whose old and new values the profile shows, and the fields it may show. Anything else in the log stays there.
+SHOWN_CHANGES = {"STUDENT_UPDATED", "STUDENT_STATUS_CHANGED", "STUDENT_TIME_SLOT_CHANGED", "STUDENT_BATCH_REMOVED", "ADMISSION_COURSE_CHANGED"}
+SHOWN_FIELDS = {"full_name": "Name", "title": "Title", "gender": "Gender", "dob": "Date of birth", "mobile": "Mobile", "parent_mobile": "Parent mobile",
+                "whatsapp_number": "WhatsApp", "email": "Email", "guardian_name": "Guardian", "address": "Address", "education_qualification": "Qualification",
+                "reference": "Reference", "remark": "Remark", "sub_types": "Sub-courses", "course": "Course", "time_slot": "Batch", "status": "Status"}
+
+
+def changes_out(a: AuditLog) -> list[dict]:
+    if a.action not in SHOWN_CHANGES:
+        return []
+    old, new = a.before_data or {}, a.after_data or {}
+    return [{"field": label, "from": old.get(k), "to": new.get(k)} for k, label in SHOWN_FIELDS.items() if k in old or k in new]
+
+
+def status_events(events: list[AuditLog], names: dict[int, str]) -> list[dict]:
+    """The lifecycle history, newest first. "kind" is missing in entries from before Module 06: those were all plain changes."""
+    rows = sorted((a for a in events if a.action == "STUDENT_STATUS_CHANGED"), key=lambda a: (a.created_at, a.id), reverse=True)
+    return [{"at": a.created_at, "from": (a.before_data or {}).get("status"), "to": (a.after_data or {}).get("status"),
+             "kind": (a.after_data or {}).get("kind", "change"), "reason": a.reason, "by": user_ref(names, a.actor_id)} for a in rows]
+
+
+@router.get("/students/{code}/status-history")
+def status_history(code: str, db: Session = Depends(get_db), _: CurrentUser = Depends(require("students.view"))):
+    s = get_student(db, code, archived_ok=True)
+    events = db.scalars(select(AuditLog).where(AuditLog.entity_type == "Student", AuditLog.entity_id == s.student_code,
+                                               AuditLog.action == "STUDENT_STATUS_CHANGED")).all()
+    return {"status": s.status, "items": status_events(events, user_names(db, [a.actor_id for a in events]))}
 
 
 @router.get("/students/{code}/profile")
@@ -403,7 +469,7 @@ def student_profile(code: str, db: Session = Depends(get_db), user: CurrentUser 
                       .where(StudentPayment.student_id == s.id).order_by(StudentPayment.received_at.desc())).all() if can_view_fees else []
     reminders = db.scalars(select(FeeReminderEvent).where(FeeReminderEvent.student_id == s.id).order_by(FeeReminderEvent.opened_at.desc())).all()
     events = db.scalars(select(AuditLog).where(AuditLog.entity_type == "Student", AuditLog.entity_id == s.student_code)).all()
-    names = user_names(db, [x.collected_by for x, _, _ in rows] + [x.reversed_by for x, _, _ in rows] + [r.opened_by for r in reminders] + [a.actor_id for a in events])
+    names = user_names(db, [x.collected_by for x, _, _ in rows] + [x.reversed_by for x, _, _ in rows] + [r.opened_by for r in reminders] + [a.actor_id for a in events] + [s.created_by])
     payments = [payment_out(x, receipt, s, names) for x, receipt, _ in rows[:20]]
     activity = (
         [{"at": x.received_at, "type": "payment", "title": f"Fee received · {money(x.amount)} ({x.payment_mode})", "by": user_ref(names, x.collected_by),
@@ -411,12 +477,19 @@ def student_profile(code: str, db: Session = Depends(get_db), user: CurrentUser 
         + [{"at": x.reversed_at, "type": "reversal", "title": f"Payment reversed · {money(x.amount)}", "by": user_ref(names, x.reversed_by),
             "ref": receipt, "note": x.reversal_reason} for x, receipt, _ in rows if x.status == "Reversed"]
         + [{"at": e.opened_at, "type": "reminder", "title": "WhatsApp fee reminder opened", "by": user_ref(names, e.opened_by), "note": e.note} for e in reminders]
-        + [{"at": a.created_at, "type": "change", "title": a.summary, "action": a.action, "by": user_ref(names, a.actor_id), "note": a.reason} for a in events]
+        + [{"at": a.created_at, "type": "change", "title": a.summary, "action": a.action, "by": user_ref(names, a.actor_id), "note": a.reason,
+            "changes": changes_out(a)} for a in events]
     )
     activity.sort(key=lambda a: a["at"], reverse=True)
     fees = fee_summary(db, s, today()) if can_view_fees else None
-    asked = db.execute(select(Enquiry.enquiry_code, Course.name).outerjoin(Course, Course.id == Enquiry.course_id).where(Enquiry.id == s.enquiry_id)).one()
-    return {"student": student_out(s), "enquiry": {"code": asked[0], "course": asked[1]}, "fees": fees, "payments": payments,
+    last = max(events, key=lambda a: (a.created_at, a.id), default=None)
+    history = status_events(events, names)
+    asked = db.execute(select(Enquiry.enquiry_code, Course.name, Enquiry.created_at).outerjoin(Course, Course.id == Enquiry.course_id).where(Enquiry.id == s.enquiry_id)).one()
+    return {"student": student_view(s, user), "enquiry": {"code": asked[0], "course": asked[1], "date": local_date(asked[2])},
+            "created": {"at": s.created_at, "by": user_ref(names, s.created_by)},
+            "last_change": {"at": last.created_at, "by": user_ref(names, last.actor_id), "what": last.summary} if last else None,
+            "holds_seat": s.status == "Active" and s.deleted_at is None, "status_history": history,
+            "status_since": history[0]["at"] if history else None, "fees": fees, "payments": payments,
             "receipts": [{"receipt_no": receipt, "issued_at": issued, "amount": money(x.amount)}
                          for x, receipt, issued in rows if receipt and x.status == "Valid"],
             "last_reminded_at": reminders[0].opened_at if reminders else None, "activity": activity}
@@ -475,7 +548,7 @@ def update_student(code: str, body: StudentPatch, db: Session = Depends(get_db),
     if after:
         audit(db, user.id, "STUDENT_UPDATED", "Student", s.student_code, f"Details updated for {s.full_name}", before, after)
     db.commit()
-    return student_out(s)
+    return student_view(s, user)
 
 
 # ----------------------------------------------------------------- photo (Module 03)
@@ -498,7 +571,7 @@ def set_photo(code: str, photo: UploadFile = File(...), db: Session = Depends(ge
         s.photo_file_id = file_id
         audit(db, user.id, action[0], "Student", s.student_code, f"Photo {action[1]} for {s.full_name}")
         db.commit()
-    return student_out(s)
+    return student_view(s, user)
 
 
 @router.delete("/students/{code}/photo")
@@ -509,46 +582,108 @@ def remove_photo(code: str, db: Session = Depends(get_db), user: CurrentUser = D
         s.photo_file_id = None
         audit(db, user.id, "STUDENT_PHOTO_REMOVED", "Student", s.student_code, f"Photo removed for {s.full_name}")
         db.commit()
-    return student_out(s)
+    return student_view(s, user)
 
 
-class StatusIn(In):
-    reason: OptText = None
-
-
-class LeftIn(In):
+class ReasonIn(In):
     reason: Reason
 
 
-def _set_status(db: Session, code: str, status: str, reason: str | None, user: CurrentUser) -> dict:
+class StatusIn(ReasonIn):
+    status: Literal["Active", "Inactive", "Completed", "Dropout"]  # "Left" can't be chosen
+    time_slot_id: int | None = None  # only for a return to Active: another batch, when the old one is full
+
+
+def change_kind(old: str, new: str) -> str:
+    """change: an Active student stops. restore: an Inactive one returns. correction: any other step, also from the legacy Left,
+    which nothing but such a deliberate step by the Admin ever changes."""
+    if old == new:
+        raise conflict("INVALID_STATUS_CHANGE", f"The student is already {new}.")
+    return "change" if old == "Active" else "restore" if (old, new) == ("Inactive", "Active") else "correction"
+
+
+def _move(db: Session, s: Student, slot: TimeSlot, reason: str | None, user: CurrentUser) -> None:
+    old = None if s.batch_removed_at else s.time_slot
+    db.add(StudentTimeSlotHistory(student_id=s.id, old_time_slot_id=old.id if old else None, new_time_slot_id=slot.id, changed_by=user.id, reason=reason))
+    s.time_slot, s.batch_removed_at = slot, None
+    audit(db, user.id, "STUDENT_TIME_SLOT_CHANGED", "Student", s.student_code,
+          f"{s.full_name} moved from {old.name} to {slot.name}" if old else f"{s.full_name} put back into {slot.name}",
+          {"time_slot": old.name if old else None}, {"time_slot": slot.name}, reason)
+
+
+def _slot_for(db: Session, s: Student, slot_id: int) -> TimeSlot:
+    """Another batch for this student. Both slot rows are locked, lowest id first and before the seat locks: the history row
+    refers to the old slot too."""
+    db.execute(select(TimeSlot.id).where(TimeSlot.id.in_([s.time_slot_id, slot_id])).order_by(TimeSlot.id).with_for_update(read=True))
+    return valid_slot(db, slot_id, s.course_id, wanted_subtypes([st.id for st in s.subtypes] or None, s.course_subtype_id))
+
+
+@router.post("/students/{code}/status")
+def change_status(code: str, body: StatusIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
+    """Staff who may edit students can mark an Active student Inactive, Completed or Dropout. Restoring and correcting are the
+    Admin's. A return to Active needs a free seat; without one nothing changes."""
     s = get_student(db, code, lock=True)
-    if s.status != "Active":
-        raise conflict("INVALID_STATUS_CHANGE", f"Only Active students can be marked {status}.")
-    s.status = status
-    audit(db, user.id, "STUDENT_STATUS_CHANGED", "Student", s.student_code, f"{s.full_name} marked {status}",
-          {"status": "Active"}, {"status": status}, reason)
+    kind = change_kind(s.status, body.status)
+    if kind != "change" and not user.is_admin:
+        raise AppError(403, "ADMIN_ONLY", "Only the Admin can restore a student or correct a status.")
+    if body.time_slot_id and body.status != "Active":
+        raise bad("BATCH_NOT_NEEDED", "A batch is chosen only when the student returns to Active.", "time_slot_id")
+    if body.status == "Active":
+        if body.time_slot_id and body.time_slot_id != s.time_slot_id:
+            slot = _slot_for(db, s, body.time_slot_id)
+        else:  # their own batch, also when it no longer takes new students: the course or batch being closed never removes anyone
+            slot = db.get(TimeSlot, s.time_slot_id, with_for_update={"read": True}, populate_existing=True)
+        take_seat(db, slot)  # not Active yet, so not counted
+        if slot.id != s.time_slot_id or s.batch_removed_at:
+            _move(db, s, slot, body.reason, user)
+    old, s.status = s.status, body.status
+    title = {"change": f"{s.full_name} marked {s.status}", "restore": f"{s.full_name} restored to Active",
+             "correction": f"Status of {s.full_name} corrected from {old} to {s.status}"}[kind]
+    audit(db, user.id, "STUDENT_STATUS_CHANGED", "Student", s.student_code, title, {"status": old}, {"status": s.status, "kind": kind}, body.reason)
     db.commit()
-    return student_out(s)
+    return student_view(s, user)
+
+
+@router.get("/students/{code}/reactivation")
+def reactivation(code: str, time_slot_id: int | None = None, db: Session = Depends(get_db), _: CurrentUser = Depends(require_admin)):
+    """May this student return to Active now, in their own batch or in time_slot_id? Information only: the change checks again."""
+    s = get_student(db, code)
+    change_kind(s.status, "Active")
+    slot = _slot_for(db, s, time_slot_id) if time_slot_id and time_slot_id != s.time_slot_id else s.time_slot
+    state = Seats(db).batch(slot)
+    notes = ["The student was removed from the batch and returns to it."] if s.batch_removed_at and slot.id == s.time_slot_id else []
+    if slot_status(slot, today()) == "Completed":
+        notes.append("This batch has ended.")
+    elif not slot.is_active:
+        notes.append("This batch no longer takes new students.")
+    if not s.course.is_active:
+        notes.append("The course is inactive.")
+    if not state["capacity_configured"]:
+        notes.append("Computer capacity is not set for every hour: only the batch capacity is checked.")
+    return {"eligible": not state["is_full"], "reason": state["full_reason"], "notes": notes, "seats_left": state["seats_left"],
+            "time_slot": {"id": slot.id, "name": slot.name, "timing": f"{fmt_time(slot.start_time)} – {fmt_time(slot.end_time)}"}}
 
 
 @router.post("/students/{code}/mark-completed")
-def mark_completed(code: str, body: StatusIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
-    return _set_status(db, code, "Completed", body.reason, user)
+def mark_completed(code: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
+    return change_status(code, StatusIn(status="Completed", reason=body.reason), db, user)  # older clients
 
 
 @router.post("/students/{code}/mark-left")
-def mark_left(code: str, body: LeftIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
-    return _set_status(db, code, "Left", body.reason, user)
+def mark_left(code: str, body: ReasonIn, db: Session = Depends(get_db), _: CurrentUser = Depends(require("students.edit"))):
+    """Older clients only: Left became Inactive or Dropout, and only a person can say which."""
+    get_student(db, code)
+    raise conflict("LEFT_IS_LEGACY", "Left is no longer used. Mark the student Inactive or Dropout. Reload the page to see the new choices.")
 
 
 @router.post("/students/{code}/archive")
-def archive_student(code: str, body: LeftIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.delete"))):
+def archive_student(code: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.delete"))):
     """Soft delete: hidden from lists and dues; payments and receipts stay for audit and reports."""
     s = get_student(db, code, lock=True)
     s.deleted_at = now()
     audit(db, user.id, "STUDENT_ARCHIVED", "Student", s.student_code, f"{s.full_name} moved to Deleted History", reason=body.reason)
     db.commit()
-    return student_out(s)
+    return student_view(s, user)
 
 
 class SlotChangeIn(In):
@@ -559,22 +694,33 @@ class SlotChangeIn(In):
 @router.post("/students/{code}/change-time-slot")
 def change_time_slot(code: str, body: SlotChangeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
     s = get_student(db, code, lock=True)
-    if body.time_slot_id == s.time_slot_id:
+    if body.time_slot_id == s.time_slot_id and not s.batch_removed_at:
         raise bad("SAME_TIME_SLOT", "The student is already in this time slot.", "time_slot_id")
-    subtype_ids = wanted_subtypes([st.id for st in s.subtypes] or None, s.course_subtype_id)
-    # Both slot rows, lowest id first and before the seat locks: the history row below refers to the old slot too.
-    db.execute(select(TimeSlot.id).where(TimeSlot.id.in_([s.time_slot_id, body.time_slot_id])).order_by(TimeSlot.id).with_for_update(read=True))
-    slot = valid_slot(db, body.time_slot_id, s.course_id, subtype_ids)
-    old = s.time_slot
+    if s.status in PAUSED:
+        raise conflict("STUDENT_NOT_ACTIVE", f"{s.status} students can't be moved to another batch. The Admin can restore the student, also into another batch.")
+    slot = _slot_for(db, s, body.time_slot_id)
     if s.status == "Active":  # only Active students hold a seat; in hours both batches share, the student keeps the one they have
         take_seat(db, slot, without=s.id)
-    db.add(StudentTimeSlotHistory(student_id=s.id, old_time_slot_id=old.id, new_time_slot_id=slot.id, changed_by=user.id, reason=body.reason))
-    s.time_slot_id = slot.id
-    audit(db, user.id, "STUDENT_TIME_SLOT_CHANGED", "Student", s.student_code, f"{s.full_name} moved from {old.name} to {slot.name}",
-          {"time_slot": old.name}, {"time_slot": slot.name}, body.reason)
+    _move(db, s, slot, body.reason, user)
     db.commit()
     db.refresh(s)
-    return student_out(s) | {"capacity_warning": False}
+    return student_view(s, user) | {"capacity_warning": False}
+
+
+@router.post("/students/{code}/remove-from-batch")
+def remove_from_batch(code: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require("students.edit"))):
+    """Completed and legacy Left students can be taken out of their batch. They hold no seat (app/seats.py counts Active students
+    only), so this can't free one twice. The student, the last batch, payments, receipts and history all stay."""
+    s = get_student(db, code, lock=True)
+    if s.status not in ("Completed", "Left"):
+        raise conflict("BATCH_REMOVAL_NOT_ALLOWED", f"Only Completed and Left students can be removed from their batch. This student is {s.status}.")
+    if s.batch_removed_at:
+        raise conflict("NOT_IN_A_BATCH", "The student is not in a batch.")
+    s.batch_removed_at = now()
+    audit(db, user.id, "STUDENT_BATCH_REMOVED", "Student", s.student_code, f"{s.full_name} removed from {s.time_slot.name}",
+          {"time_slot": s.time_slot.name}, {"time_slot": None}, body.reason)
+    db.commit()
+    return student_view(s, user)
 
 
 @router.get("/students/{code}/time-slot-history")
@@ -582,9 +728,12 @@ def time_slot_history(code: str, db: Session = Depends(get_db), _: CurrentUser =
     s = get_student(db, code, archived_ok=True)
     rows = db.scalars(select(StudentTimeSlotHistory).where(StudentTimeSlotHistory.student_id == s.id).order_by(StudentTimeSlotHistory.changed_at.desc())).all()
     slots = {t.id: t.name for t in db.scalars(select(TimeSlot).where(TimeSlot.id.in_({r.old_time_slot_id for r in rows} | {r.new_time_slot_id for r in rows})))}
-    names = user_names(db, [r.changed_by for r in rows])
-    return [{"at": r.changed_at, "from": slots.get(r.old_time_slot_id), "to": slots.get(r.new_time_slot_id), "by": user_ref(names, r.changed_by),
+    out = db.scalars(select(AuditLog).where(AuditLog.entity_type == "Student", AuditLog.entity_id == s.student_code, AuditLog.action == "STUDENT_BATCH_REMOVED")).all()
+    names = user_names(db, [r.changed_by for r in rows] + [a.actor_id for a in out])
+    items = [{"at": r.changed_at, "from": slots.get(r.old_time_slot_id), "to": slots.get(r.new_time_slot_id), "by": user_ref(names, r.changed_by),
              "reason": r.reason} for r in rows]
+    items += [{"at": a.created_at, "from": a.before_data["time_slot"], "to": None, "by": user_ref(names, a.actor_id), "reason": a.reason} for a in out]
+    return sorted(items, key=lambda i: i["at"], reverse=True)
 
 
 

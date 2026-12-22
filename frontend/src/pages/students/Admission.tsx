@@ -182,10 +182,11 @@ export default function Admission() {
         <div className="callout warning" style={{ marginBottom: 16 }} role="alert">
           <AlertTriangle />
           <div style={{ flex: 1 }}>
-            <strong>Possible duplicate admission.</strong> This mobile number is already used for {duplicates.length} admission(s) in this course:
+            <strong>Possible duplicate admission.</strong> This mobile number is already used by {duplicates.length === 1 ? 'a student' : `${duplicates.length} students`}:
             <ul style={{ margin: '6px 0' }}>
               {duplicates.map((d) => <li key={d.code}><span className="id">{d.code}</span> · {d.name} · admitted {date(d.admission_date)} · {d.status}</li>)}
             </ul>
+            {duplicates.some((d) => d.status === 'Inactive' || d.status === 'Dropout') && 'An Inactive or Dropout student gets no new admission without the Admin, who can also restore the earlier one. '}
             Nothing was saved. Siblings can share a parent’s number.{' '}
             {role === 'Admin' ? (
               <div className="stack" style={{ gap: 8, marginTop: 8 }}>

@@ -351,7 +351,7 @@ def _check_enrolled_students(db: Session, slot_id: int, subtype_id: int) -> None
         StudentCourseSubtype.student_id == Student.id, StudentCourseSubtype.course_subtype_id == subtype_id,
     ).exists()
     incompatible = select(Student.id).where(
-        Student.time_slot_id == slot_id, Student.course_subtype_id.is_distinct_from(subtype_id), ~selected_subtype,
+        Student.time_slot_id == slot_id, Student.batch_removed_at.is_(None), Student.course_subtype_id.is_distinct_from(subtype_id), ~selected_subtype,
     ).limit(1)
     if db.scalar(incompatible) is not None:
         raise AppError(409, "TIME_SLOT_SUBTYPE_IN_USE",

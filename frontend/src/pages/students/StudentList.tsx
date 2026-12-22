@@ -6,8 +6,9 @@ import {
   Confirm, Empty, FeeStateBadge, Field, LoadError, Menu, PageHeader, Pagination, Person, Progress, SkeletonRows, StatusDot, pager, useDebounced, usePage,
 } from '../../components/ui';
 import { api, download, useQuery, write, type Page } from '../../api/client';
-import type { Course, StudentRow, TimeSlot } from '../../api/types';
+import type { Course, StudentCounts, StudentRow, TimeSlot } from '../../api/types';
 import { date, money, n } from '../../lib/format';
+import { STATUSES, statusLabel } from '../../lib/lifecycle';
 import { feeReminderText, waLink } from '../../lib/whatsapp';
 
 export default function StudentList() {
@@ -19,21 +20,31 @@ export default function StudentList() {
   const [batch, setBatch] = useState(params.get('batch') ?? '');
   const [status, setStatus] = useState(params.get('status') ?? '');
   const [fee, setFee] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [sort, setSort] = useState('');
   const [del, setDel] = useState<StudentRow | null>(null);
   const [reason, setReason] = useState('');
   const dq = useDebounced(q);
-  const [page, setPage] = usePage([dq, course, batch, status, fee]);
+  const [page, setPage] = usePage([dq, course, batch, status, fee, from, to, sort]);
+  const seesFees = can('fees.view') || can('fees.collect');
+  const rangeError = !!from && !!to && to < from;
   const { data: courses } = useQuery<Course[]>('/courses');
   const { data: slots } = useQuery<TimeSlot[]>('/time-slots', { course_id: course });
-  const filters = { q: dq, course_id: course, time_slot_id: batch, status, fee_status: fee };
-  const { data, error, loading, reload } = useQuery<Page<StudentRow> & { counts: { total: number; active: number } }>('/students', { ...filters, page, page_size: 12 });
-  const filtered = !!(q || course || batch || status || fee);
+  // "inactive" is every status except Active; the list and its Excel export use the same values. An impossible range is not sent.
+  const lifecycle = status === 'not-active' ? { state: 'inactive' } : { status };
+  const admitted = { admitted_from: from, admitted_to: rangeError ? '' : to };
+  const filters = { q: dq, course_id: course, time_slot_id: batch, ...lifecycle, ...admitted, fee_status: fee, sort };
+  const { data, error, loading, reload } = useQuery<Page<StudentRow> & { counts: StudentCounts }>('/students', { ...filters, page, page_size: 12 });
+  const filtered = !!(q || course || batch || status || fee || from || to);
   const reset = () => {
     setQ('');
     setCourse('');
     setBatch('');
     setStatus('');
     setFee('');
+    setFrom('');
+    setTo('');
   };
 
   return (
@@ -45,7 +56,8 @@ export default function StudentList() {
         actions={
           <>
             {can('reports.view') && (
-              <button className="btn btn-secondary" onClick={() => download('/reports/student-list/export.xlsx', { course_id: course, time_slot_id: batch, student_status: status, q: dq }).catch((e) => toast('error', errText(e)))}>
+              <button className="btn btn-secondary" onClick={() => download('/reports/student-list/export.xlsx', { course_id: course, time_slot_id: batch, q: dq, ...admitted,
+                ...(status === 'not-active' ? { student_state: 'inactive' } : { student_status: status }) }).catch((e) => toast('error', errText(e)))}>
                 <Download /> Export
               </button>
             )}
@@ -74,14 +86,24 @@ export default function StudentList() {
           </select>
           <select className="select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
             <option value="">Any status</option>
-            {['Active', 'Completed', 'Left'].map((s) => <option key={s}>{s}</option>)}
+            {STATUSES.map((s) => <option key={s} value={s}>{statusLabel(s)}{data ? ` (${data.counts.by_status[s]})` : ''}</option>)}
+            <option value="not-active">All not active</option>
           </select>
-          <select className="select" value={fee} onChange={(e) => setFee(e.target.value)} aria-label="Fee status">
+          {seesFees && <select className="select" value={fee} onChange={(e) => setFee(e.target.value)} aria-label="Fee status">
             <option value="">Any fee status</option>
             <option value="Overdue">Overdue</option>
             <option value="Due Today">Due today</option>
             <option value="Pending">Balance pending</option>
             <option value="Fully Paid">Fully paid</option>
+          </select>}
+          <label className="row" style={{ gap: 6 }}><span className="muted">Admitted</span><input type="date" className="input" style={{ width: 'auto' }} aria-label="Admitted from" max={to || undefined} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="row" style={{ gap: 6 }}><span className="muted">to</span><input type="date" className="input" style={{ width: 'auto' }} aria-label="Admitted to" aria-invalid={rangeError} min={from || undefined} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+          {rangeError && <span role="alert" style={{ color: 'var(--danger-700)', fontSize: 12.5 }}>The end date can’t be before the start date.</span>}
+          <select className="select" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort">
+            <option value="">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="name">Name A–Z</option>
+            <option value="code">Student ID</option>
           </select>
           {filtered && (
             <button className="btn btn-ghost btn-sm" onClick={reset}>
@@ -110,33 +132,32 @@ export default function StudentList() {
                     <th>Mobile</th>
                     <th>Course & batch</th>
                     <th>Admitted</th>
-                    <th style={{ minWidth: 150 }}>Fee paid</th>
-                    <th className="ta-r">Balance</th>
+                    {seesFees && <><th style={{ minWidth: 150 }}>Fee paid</th><th className="ta-r">Balance</th></>}
                     <th>Status</th>
                     <th className="ta-r">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data!.items.map((s) => {
-                    const bal = n(s.balance);
+                    const bal = n(s.balance ?? 0);
                     return (
                       <tr key={s.code} className="is-clickable" onClick={() => nav(`/students/${s.code}`)}>
                         <td><Person name={s.full_name} sub={s.code} /></td>
                         <td className="num">{s.mobile}</td>
                         <td>
                           <div style={{ fontWeight: 600 }}>{s.course.code}</div>
-                          <div className="muted" style={{ fontSize: 12 }}>{s.time_slot.name}</div>
+                          <div className="muted" style={{ fontSize: 12 }}>{s.batch_removed_at ? 'Not in a batch' : s.time_slot.name}</div>
                         </td>
                         <td>{date(s.admission_date)}</td>
-                        <td>
+                        {seesFees && <><td>
                           <div className="row" style={{ gap: 8 }}>
-                            <Progress value={s.paid_pct} tone={s.fee_state === 'Overdue' ? 'danger' : s.paid_pct === 100 ? 'success' : ''} />
+                            <Progress value={s.paid_pct ?? 0} tone={s.fee_state === 'Overdue' ? 'danger' : s.paid_pct === 100 ? 'success' : ''} />
                             <span className="num muted" style={{ fontSize: 12, minWidth: 32 }}>{s.paid_pct}%</span>
                           </div>
-                          <div style={{ marginTop: 4 }}><FeeStateBadge s={s.fee_state} /></div>
+                          <div style={{ marginTop: 4 }}>{s.fee_state && <FeeStateBadge s={s.fee_state} />}</div>
                         </td>
-                        <td className="ta-r num" style={{ fontWeight: 700, color: bal ? undefined : 'var(--ink-3)' }}>{money(bal)}</td>
-                        <td><StatusDot s={s.status} /></td>
+                        <td className="ta-r num" style={{ fontWeight: 700, color: bal ? undefined : 'var(--ink-3)' }}>{money(bal)}</td></>}
+                        <td><StatusDot s={statusLabel(s.status)} /></td>
                         <td className="ta-r" onClick={(e) => e.stopPropagation()}>
                           <div className="actions">
                             {can('fees.collect') && bal > 0 ? (
@@ -158,12 +179,12 @@ export default function StudentList() {
                 <Link key={s.code} to={`/students/${s.code}`} className="m-card">
                   <div className="m-card__row">
                     <Person name={s.full_name} sub={`${s.code} · ${s.course.code}`} />
-                    <StatusDot s={s.status} />
+                    <StatusDot s={statusLabel(s.status)} />
                   </div>
-                  <div className="m-card__row">
+                  {s.fee_state && <div className="m-card__row">
                     <FeeStateBadge s={s.fee_state} />
-                    <span className="num" style={{ fontWeight: 700 }}>{money(s.balance)} due</span>
-                  </div>
+                    <span className="num" style={{ fontWeight: 700 }}>{money(s.balance ?? 0)} due</span>
+                  </div>}
                 </Link>
               ))}
             </div>
@@ -213,7 +234,7 @@ function RowMenu({ s, onDelete }: { s: StudentRow; onDelete: () => void }) {
         </button>
       )}
       {s.next_due && (
-        <a className="menu__item" href={waLink(s.whatsapp_number || s.mobile, feeReminderText(s.full_name, s.next_due.amount, s.next_due.due_date, s.balance))} target="_blank" rel="noreferrer">
+        <a className="menu__item" href={waLink(s.whatsapp_number || s.mobile, feeReminderText(s.full_name, s.next_due.amount, s.next_due.due_date, s.balance ?? 0))} target="_blank" rel="noreferrer">
           <MessageCircle /> WhatsApp reminder
         </a>
       )}

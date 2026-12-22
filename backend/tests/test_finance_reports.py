@@ -94,7 +94,7 @@ def test_pnl_dashboard_and_reports_agree(admin, day):
 def test_all_25_reports_run_and_export(admin, day, make_staff):
     catalog = ok(admin.get("/reports"))
     # Module 05: 8 admission, batch, computer and course reports added (34); every report also prints and saves a PDF
-    assert len(catalog) == 34 == len(REPORTS) and all(r["exports"] == ["xlsx", "pdf", "print"] for r in catalog)
+    assert len(catalog) == 36 == len(REPORTS) and all(r["exports"] == ["xlsx", "pdf", "print"] for r in catalog)
     for i, r in enumerate(catalog):
         if i and i % 25 == 0:  # Module 05: 34 exports in one go pass the per-user export limit (30); the limit itself is unchanged
             ratelimit.reset()
