@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CheckCircle2, Info, X, XCircle } from 'lucide-react';
-import { api, getToken, setRestrictedHandler, setToken, setUnauthorizedHandler } from '../api/client';
+import { api, endServerSession, getToken, setRestrictedHandler, setToken, setUnauthorizedHandler, tokenChanged } from '../api/client';
 import type { Me, Role } from '../api/types';
 
 /* Permission catalog — mirrors the backend (app/security.py). Admin has all.
@@ -20,7 +20,7 @@ type ToastKind = 'success' | 'error' | 'info';
 interface Toast { id: number; kind: ToastKind; title: string; body?: string }
 export interface User {
   id: number; name: string; username: string; role: Role; designation: string; permissions: string[]; whatsappDocumentDelivery: boolean;
-  mustChangePassword: boolean; recoveryKeySet: boolean; recoveryKeyReminder: boolean;
+  mustChangePassword: boolean;
 }
 
 interface Ctx {
@@ -45,12 +45,10 @@ const toUser = (m: Me): User => ({
   id: m.id, name: m.full_name, username: m.username, role: m.role, designation: m.designation ?? '',
   permissions: m.permissions, whatsappDocumentDelivery: m.whatsapp_document_delivery ?? true,
   mustChangePassword: !!m.must_change_password,
-  recoveryKeySet: m.recovery_key_set ?? true,
-  recoveryKeyReminder: !!m.recovery_key_reminder,
 });
 const NOBODY: User = {
   id: 0, name: '', username: '', role: 'Staff', designation: '', permissions: [], whatsappDocumentDelivery: false,
-  mustChangePassword: false, recoveryKeySet: true, recoveryKeyReminder: false,
+  mustChangePassword: false,
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -89,6 +87,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (getToken()) refreshMe().catch(clear).finally(() => setBooting(false));
   }, [clear, refreshMe, toast]);
 
+  // Module 09: a page restored from the browser's back/forward cache after a sign-out must not show signed-in data.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted && tokenChanged()) {
+        clear();
+        window.location.reload();
+      }
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, [clear]);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -116,7 +126,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setUser(toUser(r.user));
       },
       signOut: () => {
-        api('/auth/logout', { method: 'POST' }).catch(() => {}).finally(clear);
+        // Module 09: local access ends first, whatever the server answers; Back can't bring a signed-in page back.
+        const old = getToken();
+        clear();
+        window.location.replace('#/login');
+        if (!old) return;
+        void endServerSession(old).then((ok) => {
+          if (!ok) toast('info', 'Signed out on this device', 'IMS could not reach the server to end the session there. It ends by itself after 30 minutes without use.');
+        });
       },
       refreshMe,
     }),

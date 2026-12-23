@@ -124,6 +124,10 @@ INSERT INTO ims_api_rights VALUES
 INSERT INTO ims_api_rights SELECT 'message_templates', 'siu', NULL WHERE to_regclass('public.message_templates') IS NOT NULL;
 -- Module 04 (2026-12-17_academics_module_04.sql): the same.
 INSERT INTO ims_api_rights SELECT 'seat_limits', 'siu', NULL WHERE to_regclass('public.seat_limits') IS NOT NULL;
+-- Password reset by email (2026-12-21_password_reset_email.sql): the same; the API may also change users.email.
+INSERT INTO ims_api_rights SELECT 'password_reset_tokens', 'siu', 'used_at, revoked_at' WHERE to_regclass('public.password_reset_tokens') IS NOT NULL;
+UPDATE ims_api_rights SET update_columns = update_columns || ', email' WHERE table_name = 'users'
+   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email');
 
 DO $grants$
 DECLARE r record; s record; missing text; extra text;

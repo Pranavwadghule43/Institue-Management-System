@@ -86,6 +86,8 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("role IN ('ADMIN', 'STAFF')", name="users_role_check"),
         Index("idx_users_role", "role"),
+        # 21 Dec 2026 (password reset by email): one live account per address, whatever the letter case.
+        Index("users_email_lower_key", text("lower(email)"), unique=True, postgresql_where=text("deleted_at IS NULL AND email IS NOT NULL")),
     )
     id: Mapped[int] = pk()
     username: Mapped[str] = mapped_column(String(100), unique=True)
@@ -98,13 +100,33 @@ class User(Base):
     failed_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     locked_until: Mapped[datetime | None] = ts()
     last_login_at: Mapped[datetime | None] = ts()
-    # 23 Nov security patches (backend/sql/2026-11-23_security_patches.sql): forced change of temporary passwords, and
-    # the Admin's one-time recovery key for a forgotten password (scrypt hash only; the key itself is shown once).
+    # 23 Nov security patches (backend/sql/2026-11-23_security_patches.sql): forced change of temporary passwords.
     must_change_password: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # No longer used (21 Dec 2026): the recovery key was replaced by the email reset. The column and its old hashes stay
+    # until a separately approved cleanup; nothing reads or writes it.
     recovery_key_hash: Mapped[str | None] = mapped_column(Text)
+    # Where the password-reset link goes (backend/sql/2026-12-21_password_reset_email.sql). Set by the Admin (Staff page) or
+    # on the server (python -m app.cli set-email USER EMAIL).
+    email: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = created()
     updated_at: Mapped[datetime] = updated()
     deleted_at: Mapped[datetime | None] = ts()
+
+
+class PasswordResetToken(Base):
+    """One emailed reset link (21 Dec 2026). Only the SHA-256 of the token is stored; it works once, until expires_at.
+    used_at: the password was set with it. revoked_at: a newer link, a password change or an Admin reset replaced it."""
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (Index("idx_password_reset_tokens_user", "user_id", "created_at"),)
+    id: Mapped[int] = pk()
+    user_id: Mapped[int] = fk("users.id", nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = created()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = ts()
+    revoked_at: Mapped[datetime | None] = ts()
+    request_ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(Text)
 
 
 class Permission(Base):

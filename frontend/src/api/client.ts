@@ -36,6 +36,25 @@ export function setToken(t: string | null) {
     /* storage unavailable: token lives for this tab only */
   }
 }
+/** Module 09: true when this tab's stored token is not the one in memory any more (signed out here or in a page that
+ *  the browser restored from its back/forward cache). */
+export function tokenChanged(): boolean {
+  try {
+    return (sessionStorage.getItem(TOKEN_KEY) || null) !== token;
+  } catch {
+    return false;
+  }
+}
+/** Module 09: ends the session on the server with the token that was in use. Local access is already gone when this
+ *  runs; the answer only says whether the server could be told. */
+export async function endServerSession(old: string): Promise<boolean> {
+  try {
+    const r = await fetch(API_URL + '/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${old}` }, cache: 'no-store' });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
 export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
 export const setRestrictedHandler = (fn: () => void) => (onRestricted = fn);
 

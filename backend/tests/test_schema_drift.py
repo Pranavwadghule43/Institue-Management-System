@@ -25,11 +25,22 @@ from sqlalchemy import MetaData, create_engine  # noqa: E402
 from app import db_target  # noqa: E402
 from app.models import Base  # noqa: E402
 
+# What the later, separate migrations add: Module 08 (2026-12-24_communication_module_08.sql) and the Module 09 password
+# reset (2026-12-21_password_reset_email.sql). A module's migration test stops before them and ignores exactly these.
+LATER_M08 = ("whatsapp_open_events", "user_notifications", "message_templates: columns differ ['category']",
+             "institute_settings: columns differ ['whatsapp_footer_en', 'whatsapp_footer_mr']", "fee_reminder_events: columns differ ['dedupe_key']")
+LATER_PWRESET = ("password_reset_tokens", "users: columns differ ['email']")
+
+
+def without(problems: list[str], *later: tuple[str, ...]) -> list[str]:
+    return [p for p in problems if not any(k in p for group in later for k in group)]
+
 LIVE_VAR = "IMS_LIVE_DATABASE_URL"
 RELEASE_MIGRATIONS = ("2026-11-23_security_patches.sql", "2026-11-25_security_rate_limits.sql",
                       "2026-11-26_aadhaar_final_removal.sql", "2026-11-26_service_bill_adjustments.sql",
                       "2026-12-14_enquiry_module_01.sql", "2026-12-15_enquiry_module_02.sql",
                       "2026-12-16_admission_module_03.sql", "2026-12-17_academics_module_04.sql",
+                      "2026-12-21_password_reset_email.sql",
                       "2026-12-22_student_lifecycle_module_06.sql",
                       "2026-12-23_finance_module_07.sql")
 

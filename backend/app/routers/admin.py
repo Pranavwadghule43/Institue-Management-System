@@ -10,13 +10,15 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..common import (
-    SEQUENCES, In, OptMobile, OptStr, OptText, Paging, Str, apply_changes, audit, bounds, institute, like, now, paginate, paging, today,
+    SEQUENCES, In, OptEmail, OptMobile, OptStr, OptText, Paging, Str, apply_changes, audit, bounds, institute, like, now, paginate, paging, today,
     user_ref,
 )
 from ..db import get_db
 from ..errors import AppError, bad, not_found
 from ..models import AccountLimit, AuditLog, BackupRun, InstituteSettings, NumberSequence, Permission, User, UserPermission
-from ..security import ADMIN_ONLY, PERMISSIONS, CurrentUser, get_current_user, hash_password, require, revoke_sessions, role_label
+from ..security import (
+    ADMIN_ONLY, PERMISSIONS, CurrentUser, get_current_user, hash_password, require, revoke_reset_links, revoke_sessions, role_label,
+)
 
 router = APIRouter(tags=["administration"])
 manage_staff = require("staff.manage")
@@ -48,7 +50,24 @@ def staff_status(u: User) -> str:
 def staff_out(u: User) -> dict:
     return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": role_label(u.role), "mobile": u.mobile,
             "designation": u.designation, "status": staff_status(u), "last_login_at": u.last_login_at, "created_at": u.created_at,
-            "must_change_password": bool(u.must_change_password), "recovery_key_set": bool(u.recovery_key_hash and u.recovery_key_hash.startswith("scrypt$"))}
+            "must_change_password": bool(u.must_change_password), "email": u.email}
+
+
+def email_conflict(db: Session, email: str | None, uid: int | None) -> None:
+    """One live account per address (letter case ignored): the reset link must reach exactly one account."""
+    if email and db.scalar(select(func.count()).where(func.lower(User.email) == email.lower(), User.deleted_at.is_(None), User.id != (uid or 0))):
+        raise AppError(409, "EMAIL_IN_USE", "Another account already uses this email address.", {"email": "Another account already uses this email address."})
+
+
+def set_account_email(db: Session, u: User, email: str | None, actor_id: int | None) -> None:
+    """Where the password-reset link goes. Used by the Staff page and by python -m app.cli set-email."""
+    email = (email or "").strip() or None
+    email_conflict(db, email, u.id)
+    if email != u.email:
+        before, after = {"email": u.email}, {"email": email}
+        u.email = email
+        revoke_reset_links(db, u.id)  # a link sent to the old address stops working
+        audit(db, actor_id, "STAFF_EMAIL_CHANGED", "Staff", str(u.id), f"Email address of {u.username} changed", before, after)
 
 
 def account_limit(db: Session) -> dict:
@@ -67,6 +86,7 @@ class StaffIn(In):
     username: Str(100, 3)
     mobile: OptMobile = None
     designation: OptStr(120) = None
+    email: OptEmail = None  # for "Forgot password?" (emailed reset link)
 
     @field_validator("username")
     @classmethod
@@ -81,6 +101,7 @@ class StaffPatch(In):
     full_name: Str(160) | None = None
     mobile: OptMobile = None
     designation: OptStr(120) = None
+    email: OptEmail = None
 
 
 def _staff(db: Session, uid: int) -> User:
@@ -112,8 +133,9 @@ def create_staff(body: StaffIn, db: Session = Depends(get_db), user: CurrentUser
     # The DB trigger ims_enforce_user_account_limit locks account_limits and counts inside this transaction,
     # so two concurrent requests can't create Staff #5. Its error maps to 409 STAFF_ACCOUNT_LIMIT_REACHED.
     temp = _temp_password()
+    email_conflict(db, body.email, None)
     u = User(username=body.username, full_name=body.full_name, mobile=body.mobile, designation=body.designation or "Staff",
-             role="STAFF", password_hash=hash_password(temp), is_active=True, must_change_password=True)
+             role="STAFF", password_hash=hash_password(temp), is_active=True, must_change_password=True, email=body.email)
     db.add(u)
     db.flush()
     audit(db, user.id, "STAFF_CREATED", "Staff", str(u.id), f"Staff account {u.username} created")
@@ -133,6 +155,8 @@ def update_staff(uid: int, body: StaffPatch, db: Session = Depends(get_db), user
     data = body.model_dump(exclude_unset=True)
     if "full_name" in data and data["full_name"] is None:
         raise bad("FIELD_REQUIRED", "Name is required.", "full_name")
+    if "email" in data:
+        set_account_email(db, u, data.pop("email"), user.id)
     before, after = apply_changes(u, data)
     if after:
         audit(db, user.id, "STAFF_UPDATED", "Staff", str(u.id), f"Staff {u.username} updated", before, after)
@@ -198,7 +222,7 @@ def reset_password(uid: int, db: Session = Depends(get_db), user: CurrentUser = 
     temp = _temp_password()
     u.password_hash, u.locked_until, u.failed_attempts = hash_password(temp), None, 0
     u.must_change_password = True  # SEC-05: the temporary password only opens the Change password screen
-    u.recovery_key_hash = None  # the old key stops working; a new one is shown at their next sign-in
+    revoke_reset_links(db, u.id)  # an emailed link sent before this reset stops working
     revoke_sessions(db, u.id)
     audit(db, user.id, "PASSWORD_RESET", "Staff", str(u.id), f"Temporary password issued for {u.username}")
     db.commit()

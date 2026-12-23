@@ -3,6 +3,7 @@
   python -m app.cli seed                      # permission catalog + initial expense categories
   python -m app.cli create-admin USER "Name"  # the single Admin account (password prompted, never echoed)
   python -m app.cli reset-password USER       # last resort for a forgotten password (prompted, never echoed)
+  python -m app.cli set-email USER EMAIL      # where USER's "Forgot password?" link is emailed ("-" removes it)
   python -m app.cli check-production          # lists settings that would stop a production start (SEC-08)
   python -m app.cli check-database-identity   # connects once; refuses unless the login is the restricted ims_api role
 """
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 
 from .db import SessionLocal
 from .models import ExpenseCategory, InstituteSettings, User
-from .routers.admin import ensure_permission_catalog
+from .routers.admin import ensure_permission_catalog, set_account_email
 from .security import MIN_PASSWORD_LENGTH, hash_password, password_problem, reset_password_console
 
 EXPENSE_CATEGORIES = ["Rent", "Salary", "Electricity", "Internet & Phone", "Stationery", "Printer & Toner", "Maintenance", "Marketing",
@@ -71,6 +72,17 @@ def main(argv: list[str]) -> None:
                 raise SystemExit("Passwords must match.")
             u = reset_password_console(db, argv[1], pw)
             print(f"Password changed for {u.username}. All its sessions were signed out.")
+        elif argv[:1] == ["set-email"] and len(argv) == 3:
+            import re
+            email = None if argv[2] == "-" else argv[2].strip()
+            if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+                raise SystemExit("Enter a valid email address.")
+            u = db.scalars(select(User).where(User.username == argv[1].lower(), User.deleted_at.is_(None))).first()
+            if u is None:
+                raise SystemExit(f"No account named {argv[1]}.")
+            set_account_email(db, u, email, None)
+            db.commit()
+            print(f"Email address of {u.username} {'set' if email else 'removed'}.")
         elif argv[:1] == ["check-production"]:
             from .config import production_problems, settings
             problems = production_problems(settings)

@@ -9,7 +9,6 @@ import markReverse from '../assets/mark-reverse.png';
 import { errText, useApp } from './AppContext';
 import { NAV, type NavNode } from './nav';
 import { Avatar, Field, Menu, Modal, useDebounced } from '../components/ui';
-import { RecoveryKeyDialog } from '../components/RecoveryKey';
 import { api, useQuery } from '../api/client';
 import type { AuditItem } from '../api/types';
 import { ago } from '../lib/format';
@@ -179,7 +178,6 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
     return () => clearInterval(timer);
   }, []);
   const [pw, setPw] = useState(false);
-  const [rk, setRk] = useState(false);
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const attention = (notes?.followups_today ?? 0) + (notes?.followups_overdue ?? 0) + (notes?.overdue_fees ?? 0) + (notes?.urgent_jobs ?? 0);
 
@@ -297,9 +295,6 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
           <button className="menu__item" onClick={() => setPw(true)}>
             <KeyRound /> Change password
           </button>
-          <button className="menu__item" onClick={() => setRk(true)}>
-            <KeyRound /> Recovery key
-          </button>
           <div className="menu__sep" />
           <button
             className="menu__item danger"
@@ -313,7 +308,6 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
         </Menu>
       </div>
       <ChangePassword open={pw} onClose={() => setPw(false)} />
-      <RecoveryKeyDialog open={rk} onClose={() => setRk(false)} />
     </header>
   );
 }

@@ -1,5 +1,5 @@
 """23 Nov 2026 security patches (IMS Security Review): SEC-03 growing wait, SEC-05 forced change of temporary passwords,
-forgotten Admin password (recovery key), SEC-06 encrypted documents, SEC-08 production start checks, SEC-11 request
+forgotten password (now an emailed link, 21 Dec 2026), SEC-06 encrypted documents, SEC-08 production start checks, SEC-11 request
 limits, SEC-12 stronger password hashing. (Two-step sign-in was dropped on 23 Nov: password-only sign-in.)"""
 from datetime import timedelta
 
@@ -67,67 +67,8 @@ def test_password_only_sign_in_and_others_failures_dont_block_the_admin(client):
 # ----------------------------------------------------------------- forgotten passwords
 
 
-RECOVER = "/api/v1/auth/recover"
-
-
-def test_admin_recovery_key_resets_a_forgotten_password_once(client, admin):
-    assert admin.post("/auth/recovery-key", json={"current_password": "wrong"}).json()["error"]["code"] == "INVALID_CURRENT_PASSWORD"
-    assert ok(admin.get("/auth/me"))["recovery_key_set"] is False
-    key = ok(admin.post("/auth/recovery-key", json={"current_password": PASSWORD}))["recovery_key"]
-    assert len(key) == 29 and key.count("-") == 4 and ok(admin.get("/auth/me"))["recovery_key_set"] is True
-    with SessionLocal() as db:
-        stored = db.scalar(select(User.recovery_key_hash).where(User.username == "admin"))
-    assert stored.startswith("scrypt$") and key.replace("-", "") not in stored
-    other = login(client, "admin")
-    weak = client.post(RECOVER, json={"username": "admin", "recovery_key": key, "new_password": "password123"})
-    assert weak.json()["error"]["code"] == "PASSWORD_TOO_WEAK"  # key not used up by a refused password
-    r = client.post(RECOVER, json={"username": "admin", "recovery_key": key.lower().replace("-", " "), "new_password": "Brand-new-chief-77"})
-    assert r.status_code == 200 and r.json()["recovery_key"] != key  # the next key comes back at once
-    assert other.get("/auth/me").status_code == 401 and admin.get("/auth/me").status_code == 401  # every session ended
-    assert attempt(client).status_code == 401 and attempt(client, password="Brand-new-chief-77").status_code == 200
-    again = client.post(RECOVER, json={"username": "admin", "recovery_key": key, "new_password": "Another-chief-pass-88"})
-    assert again.json()["error"]["code"] == "RECOVERY_FAILED"  # one use only
-    with SessionLocal() as db:
-        actions = {a for (a,) in db.execute(select(AuditLog.action))}
-    assert {"RECOVERY_KEY_CREATED", "PASSWORD_RECOVERED"} <= actions
-
-
-def test_recovery_key_works_during_a_wait_and_wrong_keys_count(client, admin):
-    key = ok(admin.post("/auth/recovery-key", json={"current_password": PASSWORD}))["recovery_key"]
-    old = ok(admin.post("/auth/recovery-key", json={"current_password": PASSWORD}))["recovery_key"]
-    assert old != key  # a new key replaces the old one
-    for _ in range(6):
-        attempt(client, password="attacker-guess")
-    assert attempt(client).json()["error"]["code"] == "LOGIN_LOCKED"  # someone guessing made the Admin wait
-    bad = client.post(RECOVER, json={"username": "admin", "recovery_key": key, "new_password": "Brand-new-chief-77"})
-    assert bad.status_code == 400 and bad.json()["error"]["code"] == "RECOVERY_FAILED"
-    assert client.post(RECOVER, json={"username": "admin", "recovery_key": old, "new_password": "Brand-new-chief-77"}).status_code == 200
-    assert attempt(client, password="Brand-new-chief-77").status_code == 200  # wait cleared
-
-
-def test_staff_get_their_own_key_and_can_reset_a_forgotten_password(client, admin):
-    created = ok(admin.post("/staff", json={"username": "ravi.k", "full_name": "Ravi K", "mobile": "9876500001"}), 201)
-    staff = login(client, "ravi.k", created["temporary_password"])
-    assert ok(staff.get("/auth/me"))["recovery_key_reminder"] is True
-    assert staff.post("/auth/change-password", json={"current_password": created["temporary_password"], "new_password": "Ravi-own-pass-42"}).status_code == 204
-    key = ok(staff.post("/auth/recovery-key", json={"current_password": "Ravi-own-pass-42"}))["recovery_key"]  # first sign-in step
-    me = ok(staff.get("/auth/me"))
-    assert me["recovery_key_set"] is True and me["recovery_key_reminder"] is False
-    assert ok(client.post(LOGIN, json={"username": "ravi.k", "password": "Ravi-own-pass-42"}))["user"]["recovery_key_reminder"] is False
-    r = client.post(RECOVER, json={"username": "ravi.k", "recovery_key": key, "new_password": "Ravi-new-pass-43"})
-    assert r.status_code == 200 and r.json()["recovery_key"]
-    assert attempt(client, username="ravi.k", password="Ravi-new-pass-43").status_code == 200
-    # Admin reset: the old key stops working and a new one is shown at the next sign-in.
-    temp = ok(admin.post(f"/staff/{created['staff']['id']}/reset-password"))["temporary_password"]
-    assert client.post(RECOVER, json={"username": "ravi.k", "recovery_key": r.json()["recovery_key"], "new_password": "Ravi-new-pass-44"}).json()["error"]["code"] == "RECOVERY_FAILED"
-    assert ok(client.post(LOGIN, json={"username": "ravi.k", "password": temp}))["user"]["recovery_key_reminder"] is True
-
-
-def test_unknown_names_and_accounts_without_a_key_look_the_same(client, admin, make_staff):
-    make_staff(["students.view"], username="ravi")
-    for name in ("ravi", "nobody-here", "admin"):  # no keys made yet
-        r = client.post(RECOVER, json={"username": name, "recovery_key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "new_password": "Brand-new-pass-77"})
-        assert r.status_code == 400 and r.json()["error"] == {"code": "RECOVERY_FAILED", "message": "Username or recovery key is incorrect.", "field_errors": {}}
+# 21 Dec 2026: the one-time recovery key was replaced by an emailed reset link (tests/test_password_reset_email.py).
+# The server console stays the last resort.
 
 
 def test_server_console_reset_is_the_last_resort(client, admin):
@@ -228,25 +169,23 @@ def test_search_is_rate_limited_per_user(admin, make_staff):
     assert ratelimit.check("search", 999, at=0.0) == 0 and ratelimit.check("search", 999, at=61.0) == 0  # window slides
 
 
-def test_after_a_recovery_the_admin_is_not_blocked_by_an_attacker_on_the_same_network(client, admin):
-    key = ok(admin.post("/auth/recovery-key", json={"current_password": PASSWORD}))["recovery_key"]
+def test_after_an_emailed_reset_the_admin_is_not_blocked_by_an_attacker_on_the_same_network(client, admin, monkeypatch):
+    from app import mailer
+    sent = []
+    monkeypatch.setattr(mailer, "send", lambda to, subject, body, html=None: sent.append(body) or True)
+    with SessionLocal() as db:
+        db.query(User).filter(User.username == "admin").update({"email": "admin@example.test"})
+        db.commit()
     for i in range(20):
         attempt(client, password=f"attacker-{i}")  # same address as the real Admin (shared office / proxy)
     assert attempt(client).json()["error"]["code"] == "TOO_MANY_ATTEMPTS"
-    assert client.post("/api/v1/auth/recover", json={"username": "admin", "recovery_key": key, "new_password": "Recovered-chief-2026"}).status_code == 200
+    assert client.post("/api/v1/auth/password-reset/request", json={"identifier": "admin"}).status_code == 202
+    token = sent[0].split("token=", 1)[1].split()[0]
+    r = client.post("/api/v1/auth/password-reset/confirm", json={"token": token, "new_password": "Recovered-chief-2026", "confirm_password": "Recovered-chief-2026"})
+    assert r.status_code == 204
     assert attempt(client, password="Recovered-chief-2026").status_code == 200
     assert attempt(client, password="attacker-again").status_code == 401  # a new wrong try counts again ...
     assert attempt(client, password="Recovered-chief-2026").json()["error"]["code"] == "TOO_MANY_ATTEMPTS"  # ... and blocks again
-
-
-def test_recovery_reminder_only_while_there_is_no_usable_key(client, admin):
-    assert ok(admin.get("/auth/me"))["recovery_key_reminder"] is True
-    key = ok(admin.post("/auth/recovery-key", json={"current_password": PASSWORD}))["recovery_key"]
-    for _ in range(2):  # every later sign-in: no reminder
-        assert ok(client.post(LOGIN, json={"username": "admin", "password": PASSWORD}))["user"]["recovery_key_reminder"] is False
-    assert client.post("/api/v1/auth/recover", json={"username": "admin", "recovery_key": key, "new_password": "Recovered-chief-2026"}).status_code == 200
-    user = ok(client.post(LOGIN, json={"username": "admin", "password": "Recovered-chief-2026"}))["user"]
-    assert user["recovery_key_set"] is True and user["recovery_key_reminder"] is False  # the reset handed out the next key
 
 
 def test_old_aadhaar_key_name_still_works_for_documents():

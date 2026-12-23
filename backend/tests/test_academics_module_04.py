@@ -22,7 +22,7 @@ from app.course_names import COURSE_NAMES, base_code, looks_like, name_key
 from app.db import engine
 from app.seats import TEMPLATES, describe, hours_of
 from conftest import TEST_DATABASE_URL, ok
-from test_schema_drift import drift
+from test_schema_drift import LATER_M08, LATER_PWRESET, drift, without
 
 SQL = Path(__file__).resolve().parents[1] / "sql"
 _people = iter(range(10_000))
@@ -593,7 +593,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
             apply(security)  # run again later, it must keep the rights of the newer tables
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
-            assert [p for p in drift(eng) if "batch_removed_at" not in p and "corrects_payment_id" not in p] == []  # Module 06 adds that column afterwards
+            assert [p for p in without(drift(eng), LATER_M08, LATER_PWRESET) if "batch_removed_at" not in p and "corrects_payment_id" not in p] == []  # added later: Modules 06/07
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

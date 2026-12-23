@@ -2119,4 +2119,3 @@ html[data-theme='dark'] .toast {
 .forgot__staff { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md, 8px); background: var(--surface-2); }
 .forgot__staff strong { color: var(--ink); }
 .forgot__admin { font-size: 14px; margin-top: 4px; }
-.recovery-key { width: 100%; height: 46px; text-align: center; font-size: 15px; letter-spacing: 0.04em; font-weight: 600; }

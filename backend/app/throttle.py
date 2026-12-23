@@ -6,8 +6,8 @@ call is counted and committed BEFORE any password hash is computed; a refused ca
   * fixed window, database clock, atomic upsert: parallel requests can't slip past the limit;
   * a refused call never extends the window;
   * keys (addresses, usernames) are stored only as SHA-256 digests;
-  * the counters are separate from users.failed_attempts / login_attempts, so using up a recovery limit can't make the
-    account's owner wait at the normal sign-in.
+  * the counters are separate from users.failed_attempts / login_attempts, so using up a password-reset limit can't
+    make the account's owner wait at the normal sign-in.
 
 If the table is missing or the database is down the request fails (fail closed): apply
 backend/sql/2026-11-25_security_rate_limits.sql before starting this version.
@@ -33,13 +33,15 @@ class Limit(NamedTuple):
     seconds: int
 
 
-# There is deliberately no limit per username across addresses: it would let an outsider lock the owner out of recovery.
-# The key is 124 bits, so guessing it is not the threat; the hashing cost is, and that is limited per address.
+# Password reset by email (21 Dec 2026, replaced the recovery key). Requests are limited per address and per name or
+# email typed, so nobody can flood an inbox; the worst an outsider can do is delay the owner's next email by 15 minutes.
+# Reset tokens are 256 bits, so guessing them is not the threat; checking them is still limited per address.
 LIMITS = {
-    "recover_ip": Limit(20, 900),
-    "recover_ip_user": Limit(5, 900),
+    "reset_request_ip": Limit(10, 900),
+    "reset_request_account": Limit(3, 900),
+    "reset_token_ip": Limit(20, 900),
     "login_ip": Limit(60, 60),  # hashing cost only; the wait after wrong passwords is in security.py
-    "confirm_password_user": Limit(10, 900),  # signed-in "confirm your password" checks (recovery key, change password)
+    "confirm_password_user": Limit(10, 900),  # signed-in "confirm your password" checks (change password)
 }
 
 

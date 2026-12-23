@@ -3,7 +3,8 @@ import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider, useApp } from './app/AppContext';
 import { AppShell } from './app/AppShell';
 import Login from './pages/Login';
-import { ForcedPasswordChange, RecoveryKeySetup } from './pages/SecuritySetup';
+import { ForcedPasswordChange } from './pages/SecuritySetup';
+import { ForgotPassword, ResetEmailSent, ResetPassword } from './pages/PasswordReset';
 import NotFound, { PermissionDenied } from './pages/NotFound';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -59,7 +60,6 @@ function Protected() {
   if (booting) return <Booting />;
   if (!signedIn) return <Navigate to="/login" replace />;
   if (user.mustChangePassword) return <ForcedPasswordChange />; // SEC-05
-  if (user.recoveryKeyReminder) return <RecoveryKeySetup />; // every account keeps a recovery key
   return <AppShell />;
 }
 
@@ -75,6 +75,10 @@ export default function App() {
       <HashRouter>
         <Routes>
           <Route path="/login" element={<LoginRoute />} />
+          {/* 21 Dec 2026: forgotten password by email; open whether or not someone is signed in on this browser */}
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/forgot-password/sent" element={<ResetEmailSent />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
           <Route element={<Protected />}>
             <Route index element={<Dashboard />} />
             <Route path="students" element={<Guard perm="students.view"><StudentList /></Guard>} />

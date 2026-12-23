@@ -77,6 +77,30 @@ class Settings(BaseSettings):
     whatsapp_template_language: str = "en"
     whatsapp_pdf_font: str = ""
 
+    # Forgotten password by email (21 Dec 2026, replaces the recovery key). Gmail SMTP with an App Password (never the
+    # account's normal password). Reset links are only sent once SMTP_HOST and SMTP_FROM_EMAIL are set. The SMTP password
+    # belongs in the private settings file or a secret manager, never in Git, chat or logs.
+    smtp_host: str = ""
+    smtp_port: int = Field(587, ge=1, le=65535)  # 587 = STARTTLS (Gmail), 465 = TLS from the start
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_from_email: str = ""
+    smtp_from_name: str = "IMS"
+    smtp_timeout: float = Field(15, ge=2, le=60)
+    # Safety net for development and testing: when set, mail goes ONLY to these addresses (comma-separated).
+    smtp_allowed_recipients: str = ""
+    # The web app's address; the link is <this>/#/reset-password?token=... (the token stays in the browser's # part).
+    password_reset_base_url: str = ""
+    password_reset_token_minutes: int = Field(20, ge=5, le=60)
+
+    @property
+    def mail_enabled(self) -> bool:
+        return bool(self.smtp_host.strip() and self.smtp_from_email.strip())
+
+    @property
+    def mail_allowed_recipients(self) -> frozenset[str]:
+        return frozenset(a.strip().lower() for a in self.smtp_allowed_recipients.split(",") if a.strip())
+
     @property
     def production(self) -> bool:
         return self.app_env.lower() == "production"
@@ -182,6 +206,8 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("DB_RUNTIME_ROLE must name the restricted runtime role, not a server or built-in role")
     if s.password_hash_n < 2**17:
         problems.append("PASSWORD_HASH_N must be at least 131072 in production")
+    if s.mail_enabled and not s.password_reset_base_url.lower().startswith("https://"):
+        problems.append("PASSWORD_RESET_BASE_URL must be the real https:// web address when SMTP is set")
     problems += database_tls_problems(s)
     return problems
 

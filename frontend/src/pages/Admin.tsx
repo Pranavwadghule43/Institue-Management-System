@@ -39,10 +39,10 @@ export function Staff() {
   const [remove, setRemove] = useState<StaffMember | null>(null);
   const [typed, setTyped] = useState('');
   const [edit, setEdit] = useState<StaffMember | null>(null);
-  const [ef, setEf] = useState({ full_name: '', mobile: '', designation: '' });
+  const [ef, setEf] = useState({ full_name: '', mobile: '', designation: '', email: '' });
   const [add, setAdd] = useState(false);
   const [temp, setTemp] = useState<{ name: string; password: string } | null>(null);
-  const [f, setF] = useState({ full_name: '', username: '', mobile: '', designation: '' });
+  const [f, setF] = useState({ full_name: '', username: '', mobile: '', designation: '', email: '' });
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const { data, error, loading, reload } = useQuery<{ items: StaffMember[]; account_limit: AccountLimit }>('/staff');
@@ -52,9 +52,9 @@ export function Staff() {
   const create = async () => {
     setBusy(true);
     try {
-      const r = await write(api<{ staff: StaffMember; temporary_password: string }>('/staff', { method: 'POST', body: { ...f, mobile: f.mobile || null, designation: f.designation || null } }));
+      const r = await write(api<{ staff: StaffMember; temporary_password: string }>('/staff', { method: 'POST', body: { ...f, mobile: f.mobile || null, designation: f.designation || null, email: f.email.trim() || null } }));
       setAdd(false);
-      setF({ full_name: '', username: '', mobile: '', designation: '' });
+      setF({ full_name: '', username: '', mobile: '', designation: '', email: '' });
       setErrs({});
       setTemp({ name: r.staff.full_name, password: r.temporary_password });
     } catch (e) {
@@ -65,14 +65,14 @@ export function Staff() {
     }
   };
   const openEdit = (s: StaffMember) => {
-    setEf({ full_name: s.full_name, mobile: s.mobile ?? '', designation: s.designation ?? '' });
+    setEf({ full_name: s.full_name, mobile: s.mobile ?? '', designation: s.designation ?? '', email: s.email ?? '' });
     setErrs({});
     setEdit(s);
   };
   const saveEdit = async () => {
     setBusy(true);
     try {
-      await write(api(`/staff/${edit!.id}`, { method: 'PATCH', body: { full_name: ef.full_name.trim(), mobile: ef.mobile.trim() || null, designation: ef.designation.trim() || null } }));
+      await write(api(`/staff/${edit!.id}`, { method: 'PATCH', body: { full_name: ef.full_name.trim(), mobile: ef.mobile.trim() || null, designation: ef.designation.trim() || null, email: ef.email.trim() || null } }));
       toast('success', 'Details saved', ef.full_name.trim());
       setEdit(null);
     } catch (e) {
@@ -115,7 +115,7 @@ export function Staff() {
                     <td>
                       <StatusDot s={s.status} />
                       {s.must_change_password && <span className="muted" style={{ display: 'block', fontSize: 11 }}>Temporary password</span>}
-                      {!s.must_change_password && s.recovery_key_set === false && <span className="muted" style={{ display: 'block', fontSize: 11 }}>No recovery key yet</span>}
+                      {!s.email && <span className="muted" style={{ display: 'block', fontSize: 11 }}>No email: can’t use Forgot password</span>}
                     </td>
                     <td>{s.last_login_at ? ago(s.last_login_at) : '—'}</td>
                     <td className="ta-r">
@@ -190,6 +190,7 @@ export function Staff() {
           <Field label="Full name" required className="span-2" error={errs.full_name} htmlFor="en"><input id="en" className="input" value={ef.full_name} onChange={(e) => setEf({ ...ef, full_name: e.target.value })} /></Field>
           <Field label="Mobile" error={errs.mobile} htmlFor="ep"><input id="ep" className="input num" value={ef.mobile} onChange={(e) => setEf({ ...ef, mobile: e.target.value })} /></Field>
           <Field label="Designation" error={errs.designation} htmlFor="ed"><input id="ed" className="input" placeholder="e.g. Front Desk" value={ef.designation} onChange={(e) => setEf({ ...ef, designation: e.target.value })} /></Field>
+          <Field label="Email" className="span-2" error={errs.email} hint="The “Forgot password?” link is sent here. Leave empty to turn it off for this account." htmlFor="ee"><input id="ee" type="email" className="input" autoComplete="off" value={ef.email} onChange={(e) => setEf({ ...ef, email: e.target.value })} /></Field>
         </div>
       </Drawer>
       <Drawer open={add} onClose={() => setAdd(false)} title="Add staff member" sub="New staff start with no permissions — grant them on the Permissions page"
@@ -199,6 +200,7 @@ export function Staff() {
           <Field label="Username" required error={errs.username} hint="Lowercase letters, numbers, dot or underscore" htmlFor="su"><input id="su" className="input" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value.toLowerCase() })} autoComplete="off" /></Field>
           <Field label="Mobile" error={errs.mobile} htmlFor="sp"><input id="sp" className="input num" value={f.mobile} onChange={(e) => setF({ ...f, mobile: e.target.value })} /></Field>
           <Field label="Designation" className="span-2" htmlFor="sd"><input id="sd" className="input" placeholder="e.g. Front Desk" value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} /></Field>
+          <Field label="Email" className="span-2" error={errs.email} hint="For “Forgot password?”: the reset link is sent here" htmlFor="se"><input id="se" type="email" className="input" autoComplete="off" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
         </div>
       </Drawer>
       <TempPassword value={temp?.password ?? null} name={temp?.name ?? ''} onClose={() => setTemp(null)} />

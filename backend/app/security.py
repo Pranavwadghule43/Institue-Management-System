@@ -14,17 +14,17 @@ import threading
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.orm import Session
 
-from . import throttle
+from . import mailer, throttle
 from .common import In, Str, audit, audit_values, now
 from .config import settings
-from .db import get_db
+from .db import SessionLocal, get_db
 from .errors import AppError
-from .models import AuditLog, LoginAttempt, Permission, User, UserPermission, UserSession
+from .models import AuditLog, LoginAttempt, PasswordResetToken, Permission, User, UserPermission, UserSession
 from .timing import timed_operation
 from .whatsapp_cloud import enabled as whatsapp_delivery_enabled
 
@@ -69,7 +69,6 @@ class CurrentUser:
     permissions: frozenset[str] = field(default_factory=frozenset)
     session_id: int | None = None
     must_change_password: bool = False
-    recovery_key_state: str = "never"  # never | set | used
 
     @property
     def is_admin(self) -> bool:
@@ -183,8 +182,7 @@ def get_current_user(request: Request, cred: HTTPAuthorizationCredentials | None
         db.commit()
     if u.must_change_password and request.url.path.removeprefix(settings.api_v1_prefix) not in RESTRICTED_ALLOWED:
         raise AppError(403, "PASSWORD_CHANGE_REQUIRED", "Change your temporary password to continue.")
-    return CurrentUser(u.id, u.username, u.full_name, u.role, u.designation, perms, s.id,
-                       bool(u.must_change_password), recovery_key_state(u))
+    return CurrentUser(u.id, u.username, u.full_name, u.role, u.designation, perms, s.id, bool(u.must_change_password))
 
 
 def require(perm: str):
@@ -214,14 +212,16 @@ def revoke_sessions(db: Session, user_id: int) -> None:
         s.revoked_at = now()
 
 
+def revoke_reset_links(db: Session, user_id: int) -> None:
+    """Unused emailed reset links of the account stop working (new link, password changed or reset by the Admin)."""
+    db.execute(update(PasswordResetToken).where(PasswordResetToken.user_id == user_id, PasswordResetToken.used_at.is_(None),
+                                                PasswordResetToken.revoked_at.is_(None)).values(revoked_at=now()))
+
+
 def me_payload(u: CurrentUser) -> dict:
     out = {"id": u.id, "username": u.username, "full_name": u.full_name, "role": role_label(u.role),
            "designation": u.designation, "permissions": sorted(ALL_CODES if u.is_admin else u.permissions - ADMIN_ONLY),
            "whatsapp_document_delivery": whatsapp_delivery_enabled(), "must_change_password": u.must_change_password}
-    # Every account keeps a one-time recovery key for a forgotten password. Without one (first sign-in, or after the
-    # Admin reset the password) the app shows the key once, right after sign-in.
-    out["recovery_key_set"] = u.recovery_key_state == "set"
-    out["recovery_key_reminder"] = u.recovery_key_state != "set"
     return out
 
 
@@ -263,7 +263,7 @@ def _address_blocked(db: Session, ip: str | None, username: str, since) -> bool:
     failures = select(func.count()).where(LoginAttempt.ip_address == ip, LoginAttempt.succeeded.is_(False), LoginAttempt.attempted_at > since)
     if (db.scalar(failures) or 0) < IP_FAILURE_LIMIT:
         return False
-    # A successful sign-in or recovery-key reset proves the owner: only failures after it count against the name.
+    # A successful sign-in or emailed password reset proves the owner: only failures after it count against the name.
     last_ok = db.scalar(select(func.max(LoginAttempt.attempted_at)).where(
         LoginAttempt.ip_address == ip, LoginAttempt.username == username[:100], LoginAttempt.succeeded.is_(True)))
     after = max(since, last_ok) if last_ok else since
@@ -320,112 +320,143 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     permissions = select(Permission.code).join(UserPermission).where(UserPermission.user_id == u.id).add_cte(
         updates.cte("user_login"), session.cte("new_session"), attempt.cte("successful_attempt"), entry.cte("audit_login"))
     cu = CurrentUser(u.id, u.username, u.full_name, u.role, u.designation, frozenset(db.scalars(permissions)), None,
-                     bool(u.must_change_password), recovery_key_state(u))
+                     bool(u.must_change_password))
     db.commit()
     return {"token": token, "token_type": "bearer", "expires_at": expires, "user": me_payload(cu)}
 
 
-# ----------------------------------------------------------------- forgotten password: recovery key
+# ----------------------------------------------------------------- forgotten password: emailed reset link
 
-# Every account (Admin and Staff) keeps a one-time recovery key, shown once in the app right after sign-in and stored
-# only as a hash. With it, a forgotten password is reset from the sign-in page; the reset hands out a new key at once.
-# No key either? The Admin resets a staff password (Staff page); the server console resets any account.
-RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
-RECOVERY_KEY_LENGTH = 25
-
-
-def recovery_key_state(u: User) -> str:
-    """set = a usable key exists; anything else means the app should hand out a new one."""
-    if not u.recovery_key_hash:
-        return "never"
-    return "set" if u.recovery_key_hash.startswith("scrypt$") else "used"
+# 21 Dec 2026: replaces the one-time recovery key. Anyone (Admin or Staff) asks for a link with their username or the email
+# registered on their account; the link goes only to that registered address, so a request can never reset somebody
+# else's password. The token is 256 bits, stored only as SHA-256, works once and expires after
+# PASSWORD_RESET_TOKEN_MINUTES. The answer to a request is the same whether or not the account exists, and the email is
+# sent after the answer (so the timing reveals nothing either). Setting the password ends every session of the account.
+# Without an email address on the account: the Admin resets a Staff password (Staff page); the server console any account.
+RESET_SENT = {"message": "If an account matches and has an email address, we've sent a link to reset the password. "
+                         "Check your inbox and spam folder. The link works once and expires soon."}
+RESET_LINK_INVALID = "This reset link is invalid, already used or expired. Ask for a new one."
 
 
-def new_recovery_key() -> str:
-    raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(RECOVERY_KEY_LENGTH))  # 25 x log2(31) = 124 bits
-    return "-".join(raw[i:i + 5] for i in range(0, RECOVERY_KEY_LENGTH, 5))
+class ResetRequestIn(In):
+    identifier: Str(255)  # username or registered email
 
 
-def _clean_key(key: str) -> str:
-    return "".join(ch for ch in key.upper() if ch in RECOVERY_ALPHABET)
+class ResetTokenIn(In):
+    token: Str(200)
 
 
-class RecoveryKeyIn(In):
-    current_password: Str(200)
-
-
-@router.post("/recovery-key")
-def create_recovery_key(body: RecoveryKeyIn, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Shown once. A new key replaces the old one. Any account, after confirming its password."""
-    throttle.enforce(db, "confirm_password_user", user.id)
-    u = db.scalars(select(User).where(User.id == user.id).with_for_update()).one()
-    if not verify_password(body.current_password, u.password_hash):
-        raise AppError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.", {"current_password": "Current password is incorrect."})
-    key = new_recovery_key()
-    u.recovery_key_hash = hash_password(_clean_key(key))
-    throttle.clear(db, "confirm_password_user", user.id)
-    audit(db, u.id, "RECOVERY_KEY_CREATED", "Auth", u.username, "Recovery key created (any earlier key no longer works)")
-    db.commit()
-    return {"recovery_key": key}
-
-
-class RecoverIn(In):
-    username: Str(100)
-    recovery_key: Str(60)
+class ResetConfirmIn(In):
+    token: Str(200)
     new_password: Str(128, 8)
+    confirm_password: Str(128, 8)
 
 
-@router.post("/recover")
-def recover(body: RecoverIn, request: Request, db: Session = Depends(get_db)):
-    """Forgotten password: username + recovery key + new password. The key works once, so the answer carries the
-    account's next key (shown once on the sign-in page); all sessions end.
-
-    Every try is counted first, in the shared limits of app/throttle.py: once a limit is reached no hash is computed and
-    no account row is read or locked. Wrong keys never touch users.failed_attempts / locked_until / login_attempts, so
-    they can't keep the owner out of the normal sign-in; nor does a wait at the sign-in stop a right key (124 bits)."""
-    username = body.username.lower()
-    # Checks that don't depend on the account, before anything is counted or hashed.
-    if problem := password_problem(body.new_password, username):
-        raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"new_password": problem})
+def _client(request: Request) -> tuple[str | None, str | None]:
     ip = request.client.host if request.client else None
-    net = throttle.client_network(ip)
-    throttle.enforce(db, "recover_ip", net)
-    throttle.enforce(db, "recover_ip_user", net, username)
+    return ip, (request.headers.get("user-agent") or "")[:300] or None
 
-    def failed():
-        return AppError(400, "RECOVERY_FAILED", "Username or recovery key is incorrect.")
 
-    key = _clean_key(body.recovery_key)
-    if len(key) != RECOVERY_KEY_LENGTH:
-        raise failed()  # can't be a key: same answer for every name, no hash needed
-    u = db.scalars(select(User).where(User.username == username, User.deleted_at.is_(None))).first()
-    usable = u is not None and u.is_active and recovery_key_state(u) == "set"
-    user_id, checked_hash = (u.id, u.recovery_key_hash) if usable else (None, DUMMY_HASH)
-    db.rollback()  # no row lock and no database connection is held while hashing
-    with timed_operation("recovery_verify"):
-        valid = verify_password(key, checked_hash)
-    if not (usable and valid):
-        if usable:
-            audit(db, None, "PASSWORD_RECOVERY_FAILED", "Auth", username, "Wrong recovery key (the normal sign-in is not affected)")
-            db.commit()
-        raise failed()
-    next_key = new_recovery_key()
-    password_hash, next_hash = hash_password(body.new_password), hash_password(_clean_key(next_key))
-    # Single use: under the row lock the key must still be the one that was checked. Of two parallel requests with the
-    # same key, or one racing an Admin reset, only the first gets through.
-    u = db.scalars(select(User).where(User.id == user_id, User.deleted_at.is_(None), User.is_active.is_(True),
-                                      User.recovery_key_hash == checked_hash).with_for_update()).first()
+def reset_link(token: str) -> str:
+    base = (settings.password_reset_base_url.strip() or (settings.origins[0] if settings.origins else "")).split("#", 1)[0]
+    return f"{base.rstrip('/')}/#/reset-password?token={token}"
+
+
+def _reset_mail(name: str, link: str, minutes: int) -> tuple[str, str, str]:
+    from html import escape
+    subject = "Reset your IMS password"
+    text = (f"Hello {name},\n\nSomeone (hopefully you) asked to reset the password of your IMS account.\n\n"
+            f"Open this link to choose a new password. It works once and expires in {minutes} minutes:\n{link}\n\n"
+            "If you did not ask for this, ignore this email: your password stays the same.\n")
+    html = (f"<p>Hello {escape(name)},</p><p>Someone (hopefully you) asked to reset the password of your IMS account.</p>"
+            f'<p><a href="{escape(link, quote=True)}">Choose a new password</a></p>'
+            f"<p>The link works once and expires in {minutes} minutes. If you did not ask for this, ignore this email: your "
+            "password stays the same.</p>")
+    return subject, text, html
+
+
+def _send_reset_mail(user_id: int, to: str, name: str, link: str, minutes: int) -> None:
+    """Runs after the answer was sent. A failure is audited (without the link) so the Admin can see it."""
+    subject, text, html = _reset_mail(name, link, minutes)
+    if mailer.send(to, subject, text, html):
+        return
+    with SessionLocal() as db:
+        audit(db, None, "PASSWORD_RESET_EMAIL_FAILED", "Auth", str(user_id), "The password reset email could not be sent")
+        db.commit()
+
+
+@router.post("/password-reset/request", status_code=202)
+def request_password_reset(body: ResetRequestIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    ident = " ".join(body.identifier.split()).lower()
+    ip, agent = _client(request)
+    throttle.enforce(db, "reset_request_ip", throttle.client_network(ip))
+    throttle.enforce(db, "reset_request_account", ident)
+    # Usernames have no "@", so a typed address can only match an email and a name only a username.
+    match = func.lower(User.email) == ident if "@" in ident else User.username == ident
+    u = db.scalars(select(User).where(match, User.deleted_at.is_(None), User.is_active.is_(True)).with_for_update()).first()
     if u is None:
-        db.rollback()
-        raise failed()
-    u.password_hash, u.recovery_key_hash = password_hash, next_hash
-    u.must_change_password, u.failed_attempts, u.locked_until = False, 0, None
-    revoke_sessions(db, u.id)
-    db.add(LoginAttempt(username=username[:100], succeeded=True, ip_address=ip))
-    throttle.clear(db, "recover_ip_user", net, username)
-    audit(db, u.id, "PASSWORD_RECOVERED", "Auth", u.username, "Password reset with the recovery key; new key issued; all sessions signed out")
+        return RESET_SENT
+    if not u.email:
+        audit(db, None, "PASSWORD_RESET_NO_EMAIL", "Auth", u.username, "Password reset asked for an account without an email address")
+        db.commit()
+        return RESET_SENT
+    token, t = secrets.token_urlsafe(32), now()
+    minutes = settings.password_reset_token_minutes
+    revoke_reset_links(db, u.id)  # only the newest link works
+    db.add(PasswordResetToken(user_id=u.id, token_hash=token_hash(token), created_at=t, expires_at=t + timedelta(minutes=minutes),
+                              request_ip=ip, user_agent=agent))
+    audit(db, None, "PASSWORD_RESET_REQUESTED", "Auth", u.username, f"Password reset link emailed (valid {minutes} minutes)")
     db.commit()
-    return {"recovery_key": next_key}
+    background.add_task(_send_reset_mail, u.id, u.email, u.full_name, reset_link(token), minutes)
+    return RESET_SENT
+
+
+def _usable_link(db: Session, token: str, lock: bool = False):
+    stmt = (select(PasswordResetToken, User).join(User, User.id == PasswordResetToken.user_id)
+            .where(PasswordResetToken.token_hash == token_hash(token), PasswordResetToken.used_at.is_(None),
+                   PasswordResetToken.revoked_at.is_(None), PasswordResetToken.expires_at > now(),
+                   User.deleted_at.is_(None), User.is_active.is_(True)))
+    return db.execute(stmt.with_for_update() if lock else stmt).first()
+
+
+@router.post("/password-reset/check")
+def check_password_reset(body: ResetTokenIn, request: Request, db: Session = Depends(get_db)):
+    """Lets the page say at once that a link is no longer valid. Reveals nothing about the account."""
+    throttle.enforce(db, "reset_token_ip", throttle.client_network(_client(request)[0]))
+    if _usable_link(db, body.token) is None:
+        raise AppError(400, "RESET_LINK_INVALID", RESET_LINK_INVALID)
+    return {"valid": True}
+
+
+@router.post("/password-reset/confirm", status_code=204)
+def confirm_password_reset(body: ResetConfirmIn, request: Request, db: Session = Depends(get_db)):
+    """Sets the password of the account the link was made for, only that one: no session, name or id is taken from the
+    request. The link is single use: under the row lock it must still be unused, so of two parallel tries only one wins."""
+    ip, _ = _client(request)
+    throttle.enforce(db, "reset_token_ip", throttle.client_network(ip))
+    if body.new_password != body.confirm_password:
+        raise AppError(400, "PASSWORD_MISMATCH", "The two passwords don't match.", {"confirm_password": "The two passwords don't match."})
+    found = _usable_link(db, body.token)
+    if found is None:
+        raise AppError(400, "RESET_LINK_INVALID", RESET_LINK_INVALID)
+    link, u = found
+    if problem := password_problem(body.new_password, u.username):
+        raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"new_password": problem})  # the link still works
+    link_id, user_id = link.id, u.id
+    db.rollback()  # no row lock is held while hashing
+    new_hash = hash_password(body.new_password)
+    found = _usable_link(db, body.token, lock=True)
+    if found is None or found[0].id != link_id or found[1].id != user_id:
+        db.rollback()
+        raise AppError(400, "RESET_LINK_INVALID", RESET_LINK_INVALID)
+    link, u = found
+    link.used_at = now()
+    revoke_reset_links(db, u.id)
+    u.password_hash, u.must_change_password, u.failed_attempts, u.locked_until = new_hash, False, 0, None
+    revoke_sessions(db, u.id)
+    db.add(LoginAttempt(username=u.username, succeeded=True, ip_address=ip))
+    audit(db, u.id, "PASSWORD_RESET_COMPLETED", "Auth", u.username, "Password reset with an emailed link; all sessions signed out")
+    db.commit()
 
 
 def reset_password_console(db: Session, username: str, password: str) -> User:
@@ -437,16 +468,26 @@ def reset_password_console(db: Session, username: str, password: str) -> User:
         raise SystemExit(problem)
     u.password_hash, u.failed_attempts, u.locked_until, u.must_change_password = hash_password(password), 0, None, False
     revoke_sessions(db, u.id)
+    revoke_reset_links(db, u.id)
     audit(db, u.id, "PASSWORD_RESET_CONSOLE", "Auth", u.username, "Password reset from the server console; all sessions signed out")
     db.commit()
     return u
 
 
 @router.post("/logout", status_code=204)
-def logout(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    s = db.get(UserSession, user.session_id)
+def logout(cred: HTTPAuthorizationCredentials | None = Depends(_bearer), db: Session = Depends(get_db)):
+    """Module 09: idempotent. Ends the session of the token sent, if it is still open; a second sign-out, an expired or an
+    unknown token answers the same 204 (nothing to end, nothing revealed). Works also before a temporary password is
+    changed and after an idle timeout."""
+    if cred is None:
+        return
+    s = db.scalars(select(UserSession).where(UserSession.token_hash == token_hash(cred.credentials), UserSession.revoked_at.is_(None))
+                   .with_for_update()).first()
+    if s is None:
+        return
     s.revoked_at = now()
-    audit(db, user.id, "LOGOUT", "Auth", user.username, "Signed out")
+    u = db.get(User, s.user_id)
+    audit(db, s.user_id, "LOGOUT", "Auth", u.username if u else str(s.user_id), "Signed out")
     db.commit()
 
 
@@ -467,6 +508,7 @@ def change_password(body: PasswordIn, user: CurrentUser = Depends(get_current_us
         raise AppError(400, "PASSWORD_TOO_WEAK", problem, {"new_password": problem})
     u.password_hash = hash_password(body.new_password)
     u.must_change_password = False
+    revoke_reset_links(db, u.id)
     for s in db.scalars(select(UserSession).where(UserSession.user_id == u.id, UserSession.revoked_at.is_(None), UserSession.id != user.session_id)):
         s.revoked_at = now()  # other devices are signed out; this one stays
     throttle.clear(db, "confirm_password_user", user.id)
