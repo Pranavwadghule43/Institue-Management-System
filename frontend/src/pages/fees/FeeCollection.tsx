@@ -7,6 +7,7 @@ import { ApiError, api, newKey, useQuery, write, type Page } from '../../api/cli
 import type { FeeSummary, PayMode, Payment, Receipt, StudentRow } from '../../api/types';
 import { date, money, n } from '../../lib/format';
 import { receiptMessage } from '../../lib/whatsapp';
+import { TemplateMessage } from '../../components/TemplateMessage';
 import { WhatsAppSend } from '../../components/WhatsAppSend';
 import { PayModePicker } from '../../components/PayModePicker';
 import { receiptPdf } from '../../components/PrintDocs';
@@ -31,6 +32,7 @@ export default function FeeCollection() {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ payment: Payment; receipt: Receipt } | null>(null);
   const [wa, setWa] = useState<Receipt | null>(null);
+  const [templateReceipt, setTemplateReceipt] = useState<{ code: string; name: string; phone: string } | null>(null);
   const [duplicate, setDuplicate] = useState('');  // the server's warning about the same payment a moment ago
   const key = useRef(newKey());
   const sending = useRef(false);  // a second click before the button is disabled never sends anything
@@ -212,6 +214,10 @@ export default function FeeCollection() {
         </Confirm>
       )}
 
+      {templateReceipt && (
+        <TemplateMessage context="receipt" code={templateReceipt.code} categories={['payment_receipt']} name={templateReceipt.name}
+          numbers={{ student: templateReceipt.phone }} close={() => setTemplateReceipt(null)} />
+      )}
       {wa && (
         <WhatsAppSend open onClose={() => setWa(null)} title={`Send receipt ${wa.receipt_no}`} name={wa.snapshot.student.name} phone={wa.send_to?.whatsapp_number ?? sum?.student.whatsapp_number ?? wa.snapshot.student.mobile} recordLabel="student’s profile"
           message={receiptMessage(wa.snapshot)} pdf={() => receiptPdf(wa)}
@@ -232,6 +238,7 @@ export default function FeeCollection() {
             <div style={{ height: 16 }} />
             <div className="modal__foot">
               <button className="btn btn-whatsapp" onClick={() => { setWa(done.receipt); finish(); }}><MessageCircle /> Send on WhatsApp</button>
+              <button className="btn btn-secondary" onClick={() => { setTemplateReceipt({ code: done.receipt.receipt_no, name: done.payment.student.name, phone: done.receipt.send_to?.whatsapp_number ?? done.receipt.snapshot.student.mobile }); finish(); }}><MessageCircle /> Template message</button>
               <button className="btn btn-secondary" onClick={finish}>Collect another</button>
               <button className="btn btn-primary" onClick={() => nav(`/fees/receipts/${done.receipt.receipt_no}`)}><Printer /> Print receipt</button>
             </div>

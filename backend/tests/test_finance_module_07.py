@@ -25,7 +25,7 @@ from app.db import engine
 from app.document_pdf import render_pdf
 from conftest import TEST_DATABASE_URL, admission_body, ok
 from test_academics_module_04 import SQL, error, q
-from test_schema_drift import drift
+from test_schema_drift import LATER_M08, LATER_PWRESET, drift, without
 
 WHY = "Entered the wrong amount"
 COLLECT = ["students.view", "fees.view", "fees.collect", "receipts.view_print", "reminders.view", "reports.view"]
@@ -407,7 +407,7 @@ def test_migration_is_repeat_safe_and_needs_no_new_rights(role, tmp_path):
         apply(m07, m07)
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
-            assert drift(eng) == []
+            assert without(drift(eng), LATER_M08, LATER_PWRESET) == []  # Module 08 and the password reset are separate migrations
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

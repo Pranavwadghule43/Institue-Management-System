@@ -156,7 +156,7 @@ export function useTemplatePicture(t: MessageTemplate | undefined) {
 
 export function EnquiryWhatsApp({ enquiry: e, close }: { enquiry: Enquiry; close: () => void }) {
   const { toast, can } = useApp();
-  const { data: list, error } = useQuery<TemplateList>('/message-templates');
+  const { data: list, error } = useQuery<TemplateList>('/message-templates', { category: 'enquiry_follow_up' }); // Module 08: enquiry templates only
   const [to, setTo] = useState<'student' | 'parent'>('student');
   const [tid, setTid] = useState('');
   const [lang, setLang] = useState<'en' | 'mr'>('en');

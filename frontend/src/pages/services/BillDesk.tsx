@@ -9,6 +9,7 @@ import type { Bill, Job, PayMode, Service, Settings } from '../../api/types';
 import { money, n } from '../../lib/format';
 import { PAY_LABEL } from '../../lib/payModes';
 import { billMessage } from '../../lib/whatsapp';
+import { TemplateMessage } from '../../components/TemplateMessage';
 import { WhatsAppSend } from '../../components/WhatsAppSend';
 import { PrintArea, ServiceBillPrint, billPaidNote, billPdf, billPrintData, type BillPrintData, type ServiceLoginDetails } from '../../components/PrintDocs';
 import { BillCredit, hasOpenCredit } from './BillCredit';
@@ -76,6 +77,7 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
   const [confirmNo, setConfirmNo] = useState('');
   const [busy, setBusy] = useState(false);
   const [shareBill, setShareBill] = useState<Bill | null>(autoSend && bill?.status === 'Paid' ? bill : null);
+  const [templateBill, setTemplateBill] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const payKey = useRef(newKey());
   const code = bill?.code;
@@ -218,6 +220,7 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
           <>
             {bill && bill.status !== 'Cancelled' && can('service_bill.cancel') && <button className="btn btn-danger-soft" onClick={() => { setReason(''); setConfirmNo(''); setCancelOpen(true); }}><Ban /> Cancel bill</button>}
             {bill && bill.status !== 'Cancelled' && <button className="btn btn-whatsapp" disabled={usernameDirty || busy} onClick={() => setShareBill(bill)}><MessageCircle /> Send bill on WhatsApp</button>}
+            {bill && bill.status !== 'Cancelled' && <button className="btn btn-secondary" disabled={usernameDirty || busy} onClick={() => setTemplateBill(true)}><MessageCircle /> Template message</button>}
             <button className="btn btn-secondary" disabled={!lines.length || pdfBusy} onClick={async () => { setPdfBusy(true); try { saveFile(await billPdf(print)); } catch (e) { toast('error', 'PDF could not be created', errText(e)); } finally { setPdfBusy(false); } }}>
               {pdfBusy ? <span className="spinner" /> : <FileDown />} Download PDF
             </button>
@@ -387,6 +390,10 @@ function Desk({ bill, initialJob, autoSend, takePassword, carryPassword }: {
         </section>
       </div>
 
+      {templateBill && bill && (
+        <TemplateMessage context="bill" code={bill.code} categories={['service_bill']} name={bill.customer.name}
+          numbers={{ customer: bill.customer.whatsapp_number || bill.customer.mobile }} close={() => setTemplateBill(false)} />
+      )}
       {shareBill && sharePrint && (
         <WhatsAppSend open onClose={() => setShareBill(null)} title={`Send bill ${shareBill.code}`} name={shareBill.customer.name}
           phone={shareBill.customer.whatsapp_number || shareBill.customer.mobile} recordLabel="customer’s profile"

@@ -699,8 +699,8 @@ def message_opened(code: str, body: MessageOpenedIn, db: Session = Depends(get_d
     if not number:
         raise bad("NO_PARENT_NUMBER", "This enquiry has no parent / relative number.", "recipient")
     template = db.get(MessageTemplate, body.template_id) if body.template_id else None
-    if body.template_id and (template is None or not template.is_active):
-        raise bad("TEMPLATE_NOT_AVAILABLE", "This template is not active.", "template_id")
+    if body.template_id and (template is None or not template.is_active or template.category != "enquiry_follow_up"):
+        raise bad("TEMPLATE_NOT_AVAILABLE", "This template is not an active enquiry template.", "template_id")
     what = f'template "{template.name}"' if template else "own text"
     lang = f" ({'Marathi' if body.language == 'mr' else 'English'})" if body.language and template else ""
     how = "Opened in WhatsApp" if body.channel == "whatsapp" else "Opened in the device's share menu"

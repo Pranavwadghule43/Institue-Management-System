@@ -65,11 +65,24 @@ export interface EnquirySummary {
   total: number; by_status: Record<EnquiryStatus, number>; cards: Record<EnquiryView, number>; date: string; confirmed_admissions: number;
   by_staff: { staff_id: number; name: string; count: number }[];
 }
+/** Module 08: what a template is for decides its placeholders and where staff can pick it. */
+export type TemplateCategory = 'enquiry_follow_up' | 'fee_reminder' | 'admission_confirmation' | 'payment_receipt' | 'batch_reminder' | 'service_bill';
 export interface MessageTemplate {
-  id: number; name: string; body_en: string | null; body_mr: string | null; is_active: boolean;
+  id: number; name: string; category: TemplateCategory; body_en: string | null; body_mr: string | null; is_active: boolean;
   image: { name: string; mime_type: string; size: number; version: number } | null; updated_by: Ref | null; updated_at: string;
 }
-export interface TemplateList { items: MessageTemplate[]; placeholders: string[]; body_max: number }
+export interface TemplateList {
+  items: MessageTemplate[]; placeholders: string[]; body_max: number;
+  categories: { value: TemplateCategory; label: string; placeholders: string[] }[];
+}
+/** POST /communication/render: the template filled in for one record, and the wa.me link for the chosen recipient. */
+export interface RenderedMessage { text: string; missing: string[]; category: TemplateCategory; number: string; number_last4: string; link: string; app_link: string }
+export interface CommunicationSettings {
+  name: string; phone: string | null; email: string | null; whatsapp_footer_en: string | null; whatsapp_footer_mr: string | null;
+  footer_max: number; footer_placeholders: string[];
+}
+export interface BellItem { id: number; kind: 'enquiry_follow_up'; ref_code: string; due_date: string; overdue: boolean; read: boolean; title: string; link: string }
+export interface Bell { items: BellItem[]; unread_count: number; total: number }
 export interface EnquiryReport {
   slug: string; name: string; note: string | null; columns: { key: string; label: string; type: 'text' | 'int' | 'pct' | 'date' | 'days' | 'datetime' }[];
   items: Record<string, string | number | null>[]; totals: Record<string, number>; total: number; filters: Record<string, string | number>;

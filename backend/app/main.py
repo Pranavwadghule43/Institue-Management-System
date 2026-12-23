@@ -14,7 +14,7 @@ from . import db, errors, security
 from .common import request_ctx
 from .config import settings
 from .db import get_db
-from .routers import academics, admin, bills, dashboard, enquiries, enquiry_reports, expenses, fees, finance, jobs, message_templates, reports, services, students, whatsapp
+from .routers import academics, admin, bills, communication, dashboard, enquiries, enquiry_reports, expenses, fees, finance, jobs, message_templates, reports, services, students, whatsapp
 from .timing import RequestTiming, current_timing
 
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -111,6 +111,6 @@ def health_db(db: Session = Depends(get_db)):
 
 
 for r in (security.router, academics.router, enquiries.router, enquiry_reports.router, message_templates.router, students.router, fees.router, services.router, jobs.router, bills.router,
-          expenses.router, finance.router, dashboard.router, reports.router, admin.router, whatsapp.router):
+          expenses.router, finance.router, dashboard.router, reports.router, admin.router, whatsapp.router, communication.router):
     api.include_router(r)
 app.include_router(api)

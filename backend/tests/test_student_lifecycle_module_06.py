@@ -21,7 +21,7 @@ from app.common import today
 from app.db import engine
 from conftest import TEST_DATABASE_URL, ok
 from test_academics_module_04 import SQL, admit, batch, error, left, limit, new_course, q, try_admit
-from test_schema_drift import drift
+from test_schema_drift import LATER_M08, LATER_PWRESET, drift, without
 
 WHY = "Family moved to Pune"
 EDITOR = ["students.view", "students.edit"]
@@ -569,7 +569,7 @@ def test_migration_is_repeat_safe_and_needs_no_new_rights(role, tmp_path):
         apply(m06, m06)
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
-            assert [p for p in drift(eng) if "corrects_payment_id" not in p] == []  # Module 07 adds that column afterwards
+            assert [p for p in without(drift(eng), LATER_M08, LATER_PWRESET) if "corrects_payment_id" not in p] == []  # Module 07 adds that column afterwards
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

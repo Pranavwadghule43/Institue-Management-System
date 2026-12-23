@@ -402,8 +402,19 @@ def reminder_opened(code: str, body: ReminderIn, db: Session = Depends(get_db), 
         raise not_found("student")
     if s.status != "Active":  # Module 06: only Active students are reminded; their balance stays visible in the profile
         raise conflict("STUDENT_NOT_ACTIVE", f"Fee reminders are only for Active students. This student is {s.status}.")
-    e = FeeReminderEvent(student_id=s.id, opened_by=user.id, channel="WhatsApp", note=body.note)
-    db.add(e)
+    from .communication import record_reminder  # Module 08: once per student and day; a refresh returns the first one
+    out = record_reminder(db, s, user, "WhatsApp", body.note)
     db.commit()
-    # "opened" only: wa.me cannot confirm the message was sent or delivered.
-    return {"student_code": s.student_code, "opened_at": e.opened_at, "channel": e.channel}
+    # "opened" only: wa.me cannot confirm the message was sent or delivered. Same answer for a repeat of today.
+    return {k: out[k] for k in ("student_code", "opened_at", "channel")}
+
+
+@router.get("/fees/reminders/{code}/history")
+def reminder_history(code: str, db: Session = Depends(get_db), _: CurrentUser = Depends(require("reminders.view"))):
+    """Module 08: every fee reminder opened for the student, newest first (kept for every status, also after a dropout)."""
+    s = db.scalars(select(Student).where(Student.student_code == code, Student.deleted_at.is_(None))).first()
+    if s is None:
+        raise not_found("student")
+    rows = db.scalars(select(FeeReminderEvent).where(FeeReminderEvent.student_id == s.id).order_by(FeeReminderEvent.opened_at.desc(), FeeReminderEvent.id.desc()).limit(200)).all()
+    names = user_names(db, [r.opened_by for r in rows])
+    return {"student_code": s.student_code, "items": [{"opened_at": r.opened_at, "channel": r.channel, "note": r.note, "by": user_ref(names, r.opened_by)} for r in rows]}

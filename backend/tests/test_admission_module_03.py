@@ -30,7 +30,7 @@ from app.db import engine
 from app.document_pdf import render_pdf
 from app.routers import students as students_router
 from conftest import TEST_DATABASE_URL, ok, start_server
-from test_schema_drift import drift
+from test_schema_drift import LATER_M08, LATER_PWRESET, drift, without
 
 SQL = Path(__file__).resolve().parents[1] / "sql"
 
@@ -559,7 +559,7 @@ def test_fresh_install_and_migrations_for_both_api_roles(role, tmp_path):
         eng = create_engine(target.replace("postgresql://", "postgresql+psycopg://", 1))
         try:
             # Module 04 adds its own table afterwards; test_academics_module_04.py checks the complete schema
-            assert [p for p in drift(eng) if "seat_limits" not in p and "batch_removed_at" not in p and "corrects_payment_id" not in p] == []
+            assert [p for p in without(drift(eng), LATER_M08, LATER_PWRESET) if "seat_limits" not in p and "batch_removed_at" not in p and "corrects_payment_id" not in p] == []
         finally:
             eng.dispose()
         with psycopg.connect(target) as c:

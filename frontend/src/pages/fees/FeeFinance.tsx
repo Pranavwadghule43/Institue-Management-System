@@ -3,13 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Download, FileDown, IndianRupee, MessageCircle, PencilLine, Printer, Search, SearchX, Undo2 } from 'lucide-react';
 import { errText, useApp } from '../../app/AppContext';
 import {
-  Badge, Confirm, Empty, Field, LoadError, Modal, MoneyInput, PageHeader, Pagination, Person, Segmented, SkeletonRows, Tabs, pager, useDebounced, usePage,
+  Badge, Confirm, Empty, Field, LoadError, MoneyInput, PageHeader, Pagination, Person, Segmented, SkeletonRows, Tabs, pager, useDebounced, usePage,
 } from '../../components/ui';
 import { api, download, newKey, useQuery, write, type Page } from '../../api/client';
 import type { FeeSummary, PayMode, Payment, Receipt } from '../../api/types';
 import { PAY_LABEL, PAY_MODES } from '../../lib/payModes';
 import { date, iso, money, relDays } from '../../lib/format';
-import { feeReminderText, receiptMessage, waLink } from '../../lib/whatsapp';
+import { feeReminderText, receiptMessage } from '../../lib/whatsapp';
+import { TemplateMessage } from '../../components/TemplateMessage';
 import { WhatsAppSend } from '../../components/WhatsAppSend';
 import { FeeReceiptPrint, PrintArea, receiptPdf, receiptPrintData } from '../../components/PrintDocs';
 import { PayModePicker } from '../../components/PayModePicker';
@@ -256,7 +257,7 @@ interface ReminderRow {
 interface ReminderPage extends Page<ReminderRow> { counts: Record<RTab, number>; total_due: string }
 
 export function FeeReminders() {
-  const { can, toast } = useApp();
+  const { can } = useApp();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const initial = (params.get('tab') ?? 'overdue').toLowerCase() as RTab;
@@ -338,40 +339,10 @@ export function FeeReminders() {
         )}
       </section>
 
-      <Modal open={!!preview} onClose={() => setPreview(null)}>
-        {preview && (
-          <>
-            <div className="modal__head">
-              <div className="modal__icon success"><MessageCircle /></div>
-              <div>
-                <h2>WhatsApp reminder</h2>
-                <p>To {preview.row.student.name} · {preview.row.student.whatsapp_number || preview.row.student.mobile}</p>
-              </div>
-            </div>
-            <div className="modal__body">
-              <Field label="Message" hint="You can edit the text before opening WhatsApp" htmlFor="wamsg">
-                <textarea id="wamsg" className="textarea" rows={7} value={preview.text} onChange={(e) => setPreview({ ...preview, text: e.target.value })} />
-              </Field>
-            </div>
-            <div className="modal__foot">
-              <button className="btn btn-secondary" onClick={() => setPreview(null)}>Cancel</button>
-              <a
-                className="btn btn-whatsapp"
-                href={waLink(preview.row.student.whatsapp_number || preview.row.student.mobile, preview.text)}
-                target="_blank"
-                rel="noreferrer"
-                onClick={() => {
-                  write(api(`/fees/reminders/${preview.row.student.code}/opened-whatsapp`, { method: 'POST', body: {} })).catch((e) => toast('error', errText(e)));
-                  toast('success', 'WhatsApp opened', preview.row.student.name);
-                  setPreview(null);
-                }}
-              >
-                <MessageCircle /> Open WhatsApp
-              </a>
-            </div>
-          </>
-        )}
-      </Modal>
+      {preview && (
+        <TemplateMessage context="student" code={preview.row.student.code} categories={['fee_reminder']} name={preview.row.student.name}
+          numbers={{ student: preview.row.student.whatsapp_number || preview.row.student.mobile }} fallback={{ fee_reminder: preview.text }} close={() => setPreview(null)} />
+      )}
     </>
   );
 }

@@ -13,6 +13,7 @@ import { RecoveryKeyDialog } from '../components/RecoveryKey';
 import { api, useQuery } from '../api/client';
 import type { AuditItem } from '../api/types';
 import { ago } from '../lib/format';
+import type { Bell as BellData } from '../api/types';
 
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => {
@@ -202,82 +203,7 @@ function Topbar({ onToggleNav, collapsed, onSearch }: { onToggleNav: () => void;
           {theme === 'light' ? <Moon /> : <Sun />}
         </button>
 
-        <Menu
-          trigger={
-            <button className="icon-btn" aria-label="Notifications">
-              <Bell />
-              {attention > 0 && <span className="ping" />}
-            </button>
-          }
-        >
-          <div style={{ width: 320 }}>
-            <div className="menu__label">Needs attention</div>
-            {!!notes?.followups_overdue && (
-              <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
-                <PhoneCall style={{ color: 'var(--danger-500)' }} />
-                <span>
-                  <strong style={{ fontWeight: 600 }}>{notes.followups_overdue} enquiry follow-up{notes.followups_overdue === 1 ? ' is' : 's are'} overdue</strong>
-                  <br />
-                  <small className="muted">Contact them and record the follow-up</small>
-                </span>
-              </button>
-            )}
-            {!!notes?.followups_today && (
-              <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_today')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
-                <PhoneCall style={{ color: 'var(--accent-500)' }} />
-                <span>
-                  <strong style={{ fontWeight: 600 }}>{notes.followups_today} enquiry follow-up{notes.followups_today === 1 ? '' : 's'} for today</strong>
-                </span>
-              </button>
-            )}
-            {notes?.overdue_fees !== null && notes?.overdue_fees !== undefined && (
-              <button className="menu__item" onClick={() => nav('/fees/reminders?tab=overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
-                <AlertCircle style={{ color: 'var(--danger-500)' }} />
-                <span>
-                  <strong style={{ fontWeight: 600 }}>{notes.overdue_fees} students have overdue fees</strong>
-                  <br />
-                  <small className="muted">Send WhatsApp reminders from Fee Reminders</small>
-                </span>
-              </button>
-            )}
-            {notes?.urgent_jobs !== null && notes?.urgent_jobs !== undefined && (
-              <button className="menu__item" onClick={() => nav('/services/jobs')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
-                <Briefcase style={{ color: 'var(--accent-500)' }} />
-                <span>
-                  <strong style={{ fontWeight: 600 }}>{notes.urgent_jobs} service jobs are past their last date</strong>
-                  <br />
-                  <small className="muted">Review pending and in-process jobs</small>
-                </span>
-              </button>
-            )}
-            {notes?.unpaid_bills ? (
-              <button className="menu__item" onClick={() => nav('/services/bills')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
-                <ReceiptText style={{ color: 'var(--warning-500)' }} />
-                <span>
-                  <strong style={{ fontWeight: 600 }}>{notes.unpaid_bills} service bills are unpaid</strong>
-                </span>
-              </button>
-            ) : null}
-            {!!notes?.recent_activity.length && (
-              <>
-                <div className="menu__sep" />
-                <div className="menu__label">Recent activity</div>
-                {notes.recent_activity.map((a, i) => (
-                  <div key={i} className="menu__item" style={{ whiteSpace: 'normal', alignItems: 'flex-start', cursor: 'default' }}>
-                    <FileText />
-                    <span>
-                      <span style={{ fontSize: 13 }}>{a.summary}</span>
-                      <br />
-                      <small className="muted">
-                        {a.by?.name ?? 'System'} · {ago(a.at)}
-                      </small>
-                    </span>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
-        </Menu>
+        <NotificationBell notes={notes} attention={attention} tick={tick} />
 
         <Menu
           trigger={
@@ -489,5 +415,119 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/* Module 08: the bell lists each due / overdue enquiry follow-up with its read state (per user, kept by the server, never
+   added twice), and the other counts as before. Opening an item marks it read. */
+function NotificationBell({ notes, attention, tick }: { notes?: Notes; attention: number; tick: number }) {
+  const { can } = useApp();
+  const nav = useNavigate();
+  const [version, setVersion] = useState(0);
+  const { data: bell } = useQuery<BellData>(can('students.view') ? '/communication/notifications' : null, { refresh: tick || undefined, v: version || undefined });
+  const unread = bell?.unread_count ?? 0;
+  const others = (notes?.overdue_fees ?? 0) + (notes?.urgent_jobs ?? 0);
+  const open = (id: number, link: string, read: boolean) => {
+    if (!read) void api(`/communication/notifications/${id}/read`, { method: 'POST' }).then(() => setVersion((x) => x + 1)).catch(() => {});
+    nav(link);
+  };
+  const readAll = () => void api('/communication/notifications/read-all', { method: 'POST' }).then(() => setVersion((x) => x + 1)).catch(() => {});
+  return (
+    <Menu
+      trigger={
+        <button className="icon-btn" aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}>
+          <Bell />
+          {unread > 0 ? <span className="bell-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span> : (attention > 0 || others > 0) && <span className="ping" />}
+        </button>
+      }
+    >
+      <div style={{ width: 340 }}>
+        {bell && bell.total > 0 && (
+          <>
+            <div className="menu__label row" style={{ justifyContent: 'space-between' }}>
+              <span>Follow-ups due ({bell.total})</span>
+              {unread > 0 && <button className="btn btn-ghost btn-sm" onClick={readAll}>Mark all read</button>}
+            </div>
+            {bell.items.slice(0, 8).map((i) => (
+              <button key={i.id} className={`menu__item${i.read ? '' : ' is-unread'}`} onClick={() => open(i.id, i.link, i.read)} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+                <PhoneCall style={{ color: i.overdue ? 'var(--danger-500)' : 'var(--accent-500)' }} />
+                <span>
+                  <strong style={{ fontWeight: i.read ? 500 : 700 }}>{i.title}</strong>
+                  <br />
+                  <small className="muted">{i.ref_code}{i.read ? '' : ' · unread'}</small>
+                </span>
+              </button>
+            ))}
+            {bell.total > 8 && <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_pending')}>See all {bell.total} follow-ups</button>}
+            <div className="menu__sep" />
+          </>
+        )}
+        <div className="menu__label">Needs attention</div>
+        {!bell && !!notes?.followups_overdue && (
+          <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+            <PhoneCall style={{ color: 'var(--danger-500)' }} />
+            <span>
+              <strong style={{ fontWeight: 600 }}>{notes.followups_overdue} enquiry follow-up{notes.followups_overdue === 1 ? ' is' : 's are'} overdue</strong>
+              <br />
+              <small className="muted">Contact them and record the follow-up</small>
+            </span>
+          </button>
+        )}
+        {!bell && !!notes?.followups_today && (
+          <button className="menu__item" onClick={() => nav('/enquiries?view=follow_up_today')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+            <PhoneCall style={{ color: 'var(--accent-500)' }} />
+            <span>
+              <strong style={{ fontWeight: 600 }}>{notes.followups_today} enquiry follow-up{notes.followups_today === 1 ? '' : 's'} for today</strong>
+            </span>
+          </button>
+        )}
+        {notes?.overdue_fees !== null && notes?.overdue_fees !== undefined && (
+          <button className="menu__item" onClick={() => nav('/fees/reminders?tab=overdue')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+            <AlertCircle style={{ color: 'var(--danger-500)' }} />
+            <span>
+              <strong style={{ fontWeight: 600 }}>{notes.overdue_fees} students have overdue fees</strong>
+              <br />
+              <small className="muted">Send WhatsApp reminders from Fee Reminders</small>
+            </span>
+          </button>
+        )}
+        {notes?.urgent_jobs !== null && notes?.urgent_jobs !== undefined && (
+          <button className="menu__item" onClick={() => nav('/services/jobs')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+            <Briefcase style={{ color: 'var(--accent-500)' }} />
+            <span>
+              <strong style={{ fontWeight: 600 }}>{notes.urgent_jobs} service jobs are past their last date</strong>
+              <br />
+              <small className="muted">Review pending and in-process jobs</small>
+            </span>
+          </button>
+        )}
+        {notes?.unpaid_bills ? (
+          <button className="menu__item" onClick={() => nav('/services/bills')} style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+            <ReceiptText style={{ color: 'var(--warning-500)' }} />
+            <span>
+              <strong style={{ fontWeight: 600 }}>{notes.unpaid_bills} service bills are unpaid</strong>
+            </span>
+          </button>
+        ) : null}
+        {!!notes?.recent_activity.length && (
+          <>
+            <div className="menu__sep" />
+            <div className="menu__label">Recent activity</div>
+            {notes.recent_activity.map((a, i) => (
+              <div key={i} className="menu__item" style={{ whiteSpace: 'normal', alignItems: 'flex-start', cursor: 'default' }}>
+                <FileText />
+                <span>
+                  <span style={{ fontSize: 13 }}>{a.summary}</span>
+                  <br />
+                  <small className="muted">
+                    {a.by?.name ?? 'System'} · {ago(a.at)}
+                  </small>
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    </Menu>
   );
 }

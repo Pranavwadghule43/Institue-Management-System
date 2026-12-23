@@ -165,6 +165,27 @@ html[data-theme='dark'] .btn-danger:hover:not(:disabled) {
   height: 16px;
 }
 
+/* Module 08: unread follow-ups on the bell */
+.icon-btn .bell-count {
+  position: absolute;
+  top: -1px;
+  right: -3px;
+  min-width: 14px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--danger-500);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  border: 2px solid var(--surface);
+  pointer-events: none;
+}
+.menu__item.is-unread {
+  background: var(--primary-50, rgba(37, 99, 235, 0.06));
+}
 .icon-btn .ping {
   position: absolute;
   top: 7px;

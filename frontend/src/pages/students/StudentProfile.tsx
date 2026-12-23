@@ -10,7 +10,8 @@ import {
 import { ApiError, api, useQuery, write } from '../../api/client';
 import type { FeeSummary, Payment, Ref, StatusEvent, Student, TimeSlot } from '../../api/types';
 import { date, dateTime, iso, money, n, relDays, toDate, toPaise } from '../../lib/format';
-import { feeReminderText, waLink } from '../../lib/whatsapp';
+import { feeReminderText } from '../../lib/whatsapp';
+import { TemplateMessage } from '../../components/TemplateMessage';
 import NotFound from '../NotFound';
 import { PlanEditor, planError, type PlanRow } from '../../components/PlanEditor';
 import { LifecycleDialog } from '../../components/LifecycleDialog';
@@ -35,6 +36,7 @@ export default function StudentProfile() {
   const { can, role } = useApp();
   const [tab, setTab] = useState<Tab>('overview');
   const [dialog, setDialog] = useState<'' | 'edit' | 'slot' | 'unbatch' | 'status' | 'archive' | 'plan'>(params.get('edit') ? 'edit' : '');
+  const [wa, setWa] = useState(false);
   const { data, error, loading } = useQuery<Profile>(`/students/${id}/profile`);
   if (error?.status === 404) return <NotFound what="student" />;
   if (error) return <LoadError error={error} />;
@@ -70,10 +72,10 @@ export default function StudentProfile() {
             </div>
           </div>
           <div className="row" style={{ flexWrap: 'wrap' }}>
-            {nx && fees && s.status === 'Active' && (
-              <a className="btn btn-whatsapp" href={waLink(s.whatsapp_number || s.mobile, feeReminderText(s.full_name, nx.amount, nx.due_date, fees.balance))} target="_blank" rel="noreferrer">
-                <MessageCircle /> Remind
-              </a>
+            {s.status === 'Active' && (can('students.view') || can('reminders.view')) && (
+              <button className="btn btn-whatsapp" onClick={() => setWa(true)}>
+                <MessageCircle /> {nx && fees ? 'Remind' : 'WhatsApp'}
+              </button>
             )}
             {can('fees.collect') && fees && n(fees.balance) > 0 && editable && (
               <Link className="btn btn-primary" to={`/fees/collect?student=${s.code}`}>
@@ -346,6 +348,12 @@ export default function StudentProfile() {
         )}
       </section>
 
+      {wa && (
+        <TemplateMessage context="student" code={s.code} name={s.full_name} close={() => setWa(false)}
+          categories={[...(nx && fees && can('reminders.view') ? ['fee_reminder' as const] : []), ...(can('students.view') ? ['batch_reminder' as const, 'admission_confirmation' as const] : [])]}
+          numbers={{ student: s.whatsapp_number || s.mobile, parent: s.parent_mobile }}
+          fallback={nx && fees ? { fee_reminder: feeReminderText(s.full_name, nx.amount, nx.due_date, fees.balance) } : {}} />
+      )}
       <EditStudent open={dialog === 'edit'} s={s} onClose={closeDialog} />
       <ChangeSlot open={dialog === 'slot'} s={s} onClose={closeDialog} />
       {fees && <EditPlan open={dialog === 'plan'} s={s} fees={fees} onClose={closeDialog} />}

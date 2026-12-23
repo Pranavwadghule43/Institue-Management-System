@@ -173,6 +173,9 @@ class InstituteSettings(Base):
     service_bill_footer: Mapped[str | None] = mapped_column(Text)
     service_bill_account_note: Mapped[str | None] = mapped_column(Text)
     timezone: Mapped[str] = mapped_column(String(64), server_default=text("'Asia/Kolkata'"))
+    # Module 08 (sql/2026-12-24_communication_module_08.sql): default footer added to every WhatsApp template message
+    whatsapp_footer_en: Mapped[str | None] = mapped_column(Text)
+    whatsapp_footer_mr: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = updated()
 
 
@@ -357,9 +360,15 @@ class EnquiryActivity(Base):
 class MessageTemplate(Base):
     """WhatsApp message texts the Admin maintains (Module 02). The staff member sends the message in WhatsApp; IMS never does."""
     __tablename__ = "message_templates"
-    __table_args__ = (CheckConstraint("body_en IS NOT NULL OR body_mr IS NOT NULL", name="message_templates_body_check"),)
+    __table_args__ = (
+        CheckConstraint("body_en IS NOT NULL OR body_mr IS NOT NULL", name="message_templates_body_check"),
+        # Module 08: what a template is for decides its placeholders and where staff can use it
+        CheckConstraint("category IN ('enquiry_follow_up', 'fee_reminder', 'admission_confirmation', 'payment_receipt', 'batch_reminder', "
+                        "'service_bill')", name="message_templates_category_check"),
+    )
     id: Mapped[int] = pk()
     name: Mapped[str] = mapped_column(String(120), unique=True)
+    category: Mapped[str] = mapped_column(String(40), server_default=text("'enquiry_follow_up'"))
     body_en: Mapped[str | None] = mapped_column(Text)
     body_mr: Mapped[str | None] = mapped_column(Text)
     image_file_id: Mapped[int | None] = fk("files.id")
@@ -528,6 +537,53 @@ class FeeReminderEvent(Base):
     opened_at: Mapped[datetime] = created()
     channel: Mapped[str] = mapped_column(String(20), server_default=text("'WhatsApp'"))
     note: Mapped[str | None] = mapped_column(Text)
+    # Module 08: "<student id>:<channel>:<institute date>" - one reminder per student, channel and day; older rows keep NULL
+    dedupe_key: Mapped[str | None] = mapped_column(String(120), unique=True)
+
+
+class WhatsAppOpenEvent(Base):
+    """Module 08: a staff member opened WhatsApp (wa.me) with a message for someone. IMS never knows whether it was sent, so
+    this is all that is recorded: who, for what, which template, and the last four digits of the number. Append-only."""
+    __tablename__ = "whatsapp_open_events"
+    __table_args__ = (
+        CheckConstraint("category IN ('enquiry_follow_up', 'fee_reminder', 'admission_confirmation', 'payment_receipt', 'batch_reminder', "
+                        "'service_bill')", name="whatsapp_open_events_category_check"),
+        CheckConstraint("context_type IN ('enquiry', 'student', 'receipt', 'bill')", name="whatsapp_open_events_context_check"),
+        CheckConstraint("recipient IN ('student', 'parent', 'customer', 'other')", name="whatsapp_open_events_recipient_check"),
+        CheckConstraint("language IS NULL OR language IN ('en', 'mr')", name="whatsapp_open_events_language_check"),
+        Index("idx_whatsapp_open_events_context", "context_type", "context_code", "opened_at"),
+    )
+    id: Mapped[int] = pk()
+    actor_id: Mapped[int | None] = fk("users.id")
+    category: Mapped[str] = mapped_column(String(40))
+    template_id: Mapped[int | None] = fk("message_templates.id")
+    language: Mapped[str | None] = mapped_column(String(2))
+    context_type: Mapped[str] = mapped_column(String(20))
+    context_code: Mapped[str] = mapped_column(String(40))
+    recipient: Mapped[str] = mapped_column(String(20))
+    number_last4: Mapped[str] = mapped_column(String(4))
+    opened_at: Mapped[datetime] = created()
+    # "<actor>:<context>:<code>:<recipient>:<template>:<minute>" - a double click or a retry within the minute is one event
+    dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
+
+
+class UserNotification(Base):
+    """Module 08: one bell item per user, kind, record and due date (an enquiry follow-up). Built when the bell is read; the
+    unique key means a refresh never adds it twice. read_at = the user opened or dismissed it; resolved_at = no longer due."""
+    __tablename__ = "user_notifications"
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "ref_code", "due_date", name="user_notifications_dedupe_key"),
+        CheckConstraint("kind IN ('enquiry_follow_up')", name="user_notifications_kind_check"),
+        Index("idx_user_notifications_open", "user_id", "resolved_at"),
+    )
+    id: Mapped[int] = pk()
+    user_id: Mapped[int] = fk("users.id", nullable=False)
+    kind: Mapped[str] = mapped_column(String(40))
+    ref_code: Mapped[str] = mapped_column(String(40))
+    due_date: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = created()
+    read_at: Mapped[datetime | None] = ts()
+    resolved_at: Mapped[datetime | None] = ts()
 
 
 # ----------------------------------------------------------------- services

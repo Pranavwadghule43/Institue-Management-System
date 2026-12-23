@@ -122,6 +122,9 @@ INSERT INTO ims_api_rights VALUES
   ('expenses',                    'siu',  NULL);   -- removal is a soft delete
 -- Module 02 (2026-12-15_enquiry_module_02.sql): listed only once that table exists, so this file still runs before it.
 INSERT INTO ims_api_rights SELECT 'message_templates', 'siu', NULL WHERE to_regclass('public.message_templates') IS NOT NULL;
+-- Module 08 (2026-12-24_communication_module_08.sql): the "WhatsApp opened" log is append-only; bell items are read / marked.
+INSERT INTO ims_api_rights SELECT 'whatsapp_open_events', 'si', NULL WHERE to_regclass('public.whatsapp_open_events') IS NOT NULL;
+INSERT INTO ims_api_rights SELECT 'user_notifications', 'siu', NULL WHERE to_regclass('public.user_notifications') IS NOT NULL;
 -- Module 04 (2026-12-17_academics_module_04.sql): the same.
 INSERT INTO ims_api_rights SELECT 'seat_limits', 'siu', NULL WHERE to_regclass('public.seat_limits') IS NOT NULL;
 
